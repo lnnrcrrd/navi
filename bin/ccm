@@ -130,12 +130,32 @@ def log(msg: str):
         pass
 
 
+MUTE = HOME / ".config" / "ccm" / "mute"  # exists = notifications stay silent
+
+
+def mute(arg: str = "toggle"):
+    """ccm --mute [on|off|toggle]: switch the notification sound off/on."""
+    on = {"on": True, "off": False}.get(arg, not MUTE.exists())
+    if on:
+        MUTE.parent.mkdir(parents=True, exist_ok=True)
+        MUTE.touch()
+    else:
+        MUTE.unlink(missing_ok=True)
+    msg = "ccm: sound off 🔇" if on else "ccm: sound on 🔔"
+    if os.environ.get("TMUX"):
+        subprocess.run(["tmux", "refresh-client", "-S"], capture_output=True)
+        subprocess.run(["tmux", "display-message", msg], capture_output=True)
+    else:
+        print(msg)
+
+
 def toast(title: str, body: str, kind: str = "done"):
     """Windows toast from WSL with ccm's own soft chime instead of the system sound (no-op elsewhere)."""
     if not os.path.exists(POWERSHELL):
         return
+    muted = MUTE.exists()
     try:
-        wav = win_sound(kind)
+        wav = "" if muted else win_sound(kind)
     except Exception as e:
         wav = ""
         log(f"sound lookup failed: {e!r}")
@@ -148,7 +168,7 @@ def toast(title: str, body: str, kind: str = "done"):
         "$x=$t.GetElementsByTagName('text');"
         f"$x.Item(0).AppendChild($t.CreateTextNode('{q(title)}'))>$null;"
         f"$x.Item(1).AppendChild($t.CreateTextNode('{q(body)}'))>$null;"
-        + ("$a=$t.CreateElement('audio');$a.SetAttribute('silent','true');$t.DocumentElement.AppendChild($a)>$null;" if wav else "")
+        + ("$a=$t.CreateElement('audio');$a.SetAttribute('silent','true');$t.DocumentElement.AppendChild($a)>$null;" if wav or muted else "")
         + "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
         "'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe')"
         ".Show([Windows.UI.Notifications.ToastNotification]::new($t));"
@@ -576,6 +596,9 @@ def main():
     locale.setlocale(locale.LC_ALL, "")
     if "--notify" in sys.argv:
         return notify()
+    if "--mute" in sys.argv:
+        i = sys.argv.index("--mute")
+        return mute(sys.argv[i + 1] if len(sys.argv) > i + 1 else "toggle")
     if "--retile" in sys.argv:
         return retile(sys.argv[-1])
     if "--toggle-sidebar" in sys.argv:
