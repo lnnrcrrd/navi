@@ -178,7 +178,10 @@ def toast(title: str, body: str, kind: str = "done"):
     if os.environ.get("TMUX"):
         # Run it from the tmux server: a hook's own child processes get killed when the hook exits,
         # which cut the chime off mid-play.
-        r = subprocess.run(["tmux", "run-shell", "-b", " ".join(shlex.quote(a) for a in argv) + f" >>{shlex.quote(str(CACHE.parent / 'ps.log'))} 2>&1"],
+        # WSL interop sometimes times out launching Windows exes (UtilAcceptVsock ... 110): retry once,
+        # and always exit 0 so tmux doesn't splash "returned 1" over the current pane.
+        cmd = " ".join(shlex.quote(a) for a in argv) + f" >>{shlex.quote(str(CACHE.parent / 'ps.log'))} 2>&1"
+        r = subprocess.run(["tmux", "run-shell", "-b", f"{cmd} || {{ sleep 1; {cmd}; }} || true"],
                            capture_output=True, text=True)
         if r.returncode:
             log(f"tmux run-shell failed rc={r.returncode}: {r.stderr.strip()[:200]}")
