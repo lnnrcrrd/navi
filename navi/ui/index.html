@@ -23,13 +23,13 @@
     --accent:#6d5efc; --accent-soft:#ecebff; --hover:#e4e6ec; --sel:#e3e0ff; --shadow:0 10px 40px rgba(20,20,40,.18); }
 }
 *{box-sizing:border-box}
-html,body{height:100%;margin:0}
+html,body{height:100%;margin:0;overflow:clip}
 body{background:var(--bg);color:var(--text);font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
 input{font:inherit;color:inherit}
 kbd{font:10.5px ui-monospace,Consolas,monospace;padding:1px 5px;border-radius:4px;background:var(--hover);color:var(--muted);border:1px solid var(--line)}
-.app{display:grid;grid-template-columns:var(--sw,290px) 1fr;height:100vh}
-.app.noside{grid-template-columns:1fr}
+.app{display:grid;grid-template-columns:var(--sw,290px) minmax(0,1fr);height:100vh;width:100vw;overflow:clip}
+.app.noside{grid-template-columns:minmax(0,1fr)}
 .app.noside .side{display:none}
 
 /* ---------- sidebar */
@@ -91,7 +91,7 @@ kbd{font:10.5px ui-monospace,Consolas,monospace;padding:1px 5px;border-radius:4p
 .tools .iconbtn.on{color:var(--accent);background:var(--accent-soft)}
 .stage{flex:1;min-height:0;position:relative;background:var(--bg);padding:6px}
 /* installed app: Chrome's title bar is hidden (window-controls-overlay); our tab bar + brand row act as the title bar */
-.tabs{padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));min-height:max(38px, env(titlebar-area-height, 0px))}
+.tabs{min-width:0;padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));min-height:max(38px, env(titlebar-area-height, 0px))}
 .tabs,.tablist,.brand{-webkit-app-region:drag;app-region:drag}
 .tab,.iconbtn,.brand img,button,input,kbd{-webkit-app-region:no-drag;app-region:no-drag}
 .grid{display:grid;gap:6px;height:100%}
@@ -336,6 +336,8 @@ const XTHEME = {background:"#0b0d12", foreground:"#e6e8ee", cursor:"#c4b5fd", se
   brightBlack:"#5b6170", brightRed:"#fca5a5", brightGreen:"#86efac", brightYellow:"#fde047", brightBlue:"#93c5fd", brightMagenta:"#d8b4fe", brightCyan:"#67e8f9", brightWhite:"#ffffff"};
 
 /* keep Edge's writing assistant / Copilot compose / voice-typing bubble off Navi's text boxes */
+addEventListener("scroll", () => { if (scrollX || scrollY) scrollTo(0, 0); }, true);
+document.querySelector(".app")?.addEventListener("scroll", e => { e.target.scrollLeft = e.target.scrollTop = 0; });
 function noAssist(el){
   if (!el) return;
   for (const [k, v] of Object.entries({spellcheck: "false", autocomplete: "off", autocorrect: "off", autocapitalize: "off",
