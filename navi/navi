@@ -247,7 +247,11 @@ SKIP_ENV = {"TMUX", "TMUX_PANE", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "TERM_PR
 def capture_login_env():
     """Your interactive zsh takes seconds to start; capture its environment once (in the background) and
     start claude directly with it, so resuming is instant."""
-    shell = os.environ.get("SHELL", "/bin/bash")
+    try:  # your login shell, even when started without one (e.g. from the Windows Startup script)
+        import pwd
+        shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash"
+    except Exception:
+        shell = os.environ.get("SHELL", "/bin/bash")
     try:
         out = subprocess.run([shell, "-lic", "env -0"], capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
                              cwd=str(HOME)).stdout
@@ -315,7 +319,10 @@ def start_term(cwd: str, sid: str = "", title: str = "", worktree=None, repo: st
         cmd += focus_args(repo, wt)
     elif worktree is not None and not sid:  # isolated git worktree (claude -w [name])
         cmd += " -w" + (f" {shlex.quote(worktree)}" if worktree else "")
-    envs = [a for k, v in login_env().items() for a in ("-e", f"{k}={v}")]
+    env = login_env()
+    envs = [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
+    # tmux 3.2a records -e in the session but doesn't hand it to the first process: set it on the command too
+    cmd = cmd.replace("exec ", "exec env " + " ".join(shlex.quote(f"{k}={v}") for k, v in env.items()) + " ", 1)
     r = tmux("new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", cwd, *envs, cmd)
     if r.returncode:
         raise RuntimeError(r.stderr.strip() or "tmux failed")
