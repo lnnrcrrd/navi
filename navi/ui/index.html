@@ -110,7 +110,7 @@ body.resizing{user-select:none}body.resizing .term{pointer-events:none}
 .grid.multi .tile .th{display:flex}
 .tile.focus .th{color:var(--text);background:color-mix(in srgb,var(--c) 24%,var(--panel))}
 .tile .th .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tile .term{flex:1;min-height:0;padding:6px 0 0 8px}
+.tile .term{flex:1;min-height:0;padding:6px 0 4px 8px;overflow:hidden}
 .hidden{display:none!important}
 .xterm .xterm-viewport{background:transparent!important}
 .xterm-viewport::-webkit-scrollbar{width:8px}
@@ -393,6 +393,10 @@ function connect(t){
 function fitTerm(t, force){
   if (!t.el.isConnected || t.el.parentElement?.id === "park") return;
   try { t.fit.fit(); } catch { return; }
+  // fractional display scaling can make rows render taller than fit() assumes: drop rows until nothing is cut off
+  const box = t.el.querySelector(".term"), cs = getComputedStyle(box), avail = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  const screen = t.xt.element?.querySelector(".xterm-screen");
+  for (let i = 0; i < 3 && screen && screen.getBoundingClientRect().height > avail + 0.5 && t.xt.rows > 2; i++) t.xt.resize(t.xt.cols, t.xt.rows - 1);
   const {cols, rows} = t.xt;
   if (force || cols !== t.cols || rows !== t.rows){ t.cols = cols; t.rows = rows; t.ws?.readyState === 1 && t.ws.send(JSON.stringify({cols, rows})); }
 }
