@@ -373,7 +373,7 @@ function makeTerm(info){
 
 function connect(t){
   const ws = new WebSocket(`ws://${location.host}/ws/${t.name}`); ws.binaryType = "arraybuffer"; t.ws = ws;
-  ws.onopen = () => fitTerm(t, true);
+  ws.onopen = () => { t.cols = t.rows = 0; fitTerm(t, true); };
   ws.onmessage = e => { t.xt.write(new Uint8Array(e.data)); activity(t); };
   ws.onclose = () => { if (!t.ended) checkEnded(t); };
   if (!t.wired){ t.wired = true; const enc = new TextEncoder();
@@ -468,7 +468,7 @@ function layoutStage(){
     t.el.classList.toggle("hidden", !shown.includes(name));
     t.el.classList.toggle("focus", name === active && shown.length > 1);
   }
-  requestAnimationFrame(() => shown.forEach(nm => fitTerm(T.get(nm))));
+  requestAnimationFrame(() => shown.forEach(nm => fitTerm(T.get(nm), true)));
   document.querySelectorAll("[data-layout]").forEach(b => b.classList.toggle("on", b.dataset.layout === layout));
   renderTabs();
 }
@@ -646,6 +646,7 @@ async function refresh(){
   renderTree(); layoutStage();
 }
 window.addEventListener("resize", () => T.forEach(t => fitTerm(t)));
+window.addEventListener("focus", () => T.forEach(t => fitTerm(t, true)));
 window.addEventListener("focus", () => { const t = T.get(active); if (t && t.state === "done"){ t.state = "idle"; paint(); } });
 refresh().then(() => {
   const qp = new URLSearchParams(location.search);
