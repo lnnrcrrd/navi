@@ -310,7 +310,8 @@ def start_term(cwd: str, sid: str = "", title: str = "", worktree=None, repo: st
         if sid and t["sid"] == sid:
             return t["name"]
     name = sid or f"new-{int(time.time() * 1000)}"
-    cmd = f"exec {shlex.quote(CLAUDE)} --resume {sid}" if sid else f"exec {shlex.quote(CLAUDE)}"
+    mode = os.environ.get("NAVI_PERMISSION_MODE", "auto")  # sessions start in auto mode
+    cmd = f"exec {shlex.quote(CLAUDE)} --permission-mode {shlex.quote(mode)}" + (f" --resume {sid}" if sid else "")
     if sid and not repo:  # resuming a workspace session that was pointed at a repo/worktree
         saved = read_meta().get("focus", {}).get(sid)
         if saved and os.path.isdir(saved.get("wt") or saved.get("repo", "")):

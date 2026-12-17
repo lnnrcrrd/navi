@@ -94,7 +94,16 @@ kbd{font:10.5px ui-monospace,Consolas,monospace;padding:1px 5px;border-radius:4p
 .tabs{min-width:0;padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));min-height:max(38px, env(titlebar-area-height, 0px))}
 .tabs,.tablist,.brand{-webkit-app-region:drag;app-region:drag}
 .tab,.iconbtn,.brand img,button,input,kbd{-webkit-app-region:no-drag;app-region:no-drag}
-.grid{display:grid;gap:6px;height:100%}
+.grid{display:flex;flex-direction:column;height:100%;min-height:0}
+.grid .row{display:flex;min-height:0;min-width:0}
+.grid .row > .tile{min-width:0}
+.split{flex:0 0 6px;position:relative;z-index:2}
+.split::after{content:"";position:absolute;border-radius:2px;background:transparent;transition:background .12s}
+.split.v{cursor:col-resize}.split.v::after{inset:20% 2px}
+.split.h{cursor:row-resize}.split.h::after{inset:2px 20%}
+.split:hover::after,.split.drag::after{background:var(--accent)}
+body.resizing{user-select:none}body.resizing .term{pointer-events:none}
+#park{display:none}
 .tile{position:relative;border-radius:9px;border:1px solid var(--line);background:var(--term);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
 .tile.focus{border-color:var(--c);box-shadow:0 0 0 1px var(--c)}
 .tile .th{display:none;align-items:center;gap:7px;padding:4px 8px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--c) 10%,var(--panel))}
@@ -189,7 +198,7 @@ kbd{font:10.5px ui-monospace,Consolas,monospace;padding:1px 5px;border-radius:4p
         <button class="iconbtn" data-layout="grid" title="Grid: all open sessions (Alt+G)">⊞</button>
       </div>
     </div>
-    <div class="stage" id="stage"><div class="grid" id="grid"></div><div class="welcome" id="welcome"></div></div>
+    <div class="stage" id="stage"><div class="grid" id="grid"></div><div id="park"></div><div class="welcome" id="welcome"></div></div>
   </section>
 </div>
 
@@ -354,7 +363,7 @@ function makeTerm(info){
   const el = document.createElement("div"); el.className = "tile"; el.style.setProperty("--c", t.color);
   el.innerHTML = `<div class="th"><span class="pip open" style="--c:${t.color}"></span><span class="t"></span><button class="iconbtn" data-x title="End session">✕</button></div><div class="term"></div>`;
   t.el = el;
-  $("#grid").appendChild(el);
+  $("#park").appendChild(el);
   const xt = new Terminal({fontFamily: '"Cascadia Mono","Cascadia Code",Consolas,monospace', fontSize: 13, lineHeight: 1.1,
     theme: XTHEME, cursorBlink: true, allowProposedApi: true, scrollback: 2000,
     linkHandler: {activate: (e, uri) => openUrl(uri), allowNonHttpProtocols: false}});
@@ -382,7 +391,7 @@ function connect(t){
 }
 
 function fitTerm(t, force){
-  if (!t.el.isConnected || t.el.classList.contains("hidden")) return;
+  if (!t.el.isConnected || t.el.parentElement?.id === "park") return;
   try { t.fit.fit(); } catch { return; }
   const {cols, rows} = t.xt;
   if (force || cols !== t.cols || rows !== t.rows){ t.cols = cols; t.rows = rows; t.ws?.readyState === 1 && t.ws.send(JSON.stringify({cols, rows})); }
@@ -454,23 +463,60 @@ function focusTerm(name, takeFocus = true){
   if (takeFocus) setTimeout(() => t.xt.focus(), 0);
 }
 
+/* grid: rows of tiles; the last row stretches so there are no empty cells; splitters resize (sizes kept per tile count) */
+const sizes = JSON.parse(localStorage.getItem("navi.sizes") || "{}");
 function layoutStage(){
-  const grid = $("#grid"), n = order.length;
+  const grid = $("#grid"), park = $("#park"), n = order.length;
   $("#welcome").classList.toggle("hidden", n > 0); grid.classList.toggle("hidden", n === 0);
   if (!n){ renderWelcome(); renderTabs(); return; }
   if (!active || !T.has(active)) active = order[0];
   const shown = layout === "grid" ? order : [active];
-  const cols = shown.length <= 1 ? 1 : shown.length <= 4 ? 2 : 3, rows = Math.ceil(shown.length / cols);
-  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0,1fr))`; grid.style.gridTemplateRows = `repeat(${rows}, minmax(0,1fr))`;
+  const cols = shown.length <= 1 ? 1 : shown.length <= 4 ? 2 : 3, nrows = Math.ceil(shown.length / cols);
+  const rows = []; for (let i = 0; i < shown.length; i += cols) rows.push(shown.slice(i, i + cols));
+  const key = rows.map(r => r.length).join("-"), sz = sizes[key] ||= {r: rows.map(() => 1), c: rows.map(r => r.map(() => 1))};
+  const hadFocus = document.activeElement;
+  for (const t of T.values()) if (!shown.includes(t.name)) park.appendChild(t.el);
+  grid.replaceChildren();
   grid.classList.toggle("multi", shown.length > 1);
-  shown.forEach((name, i) => T.get(name).el.style.order = i);
+  rows.forEach((r, ri) => {
+    if (ri) grid.appendChild(splitter("h", grid, ri, sz.r, key));
+    const row = document.createElement("div"); row.className = "row"; row.style.flex = `${sz.r[ri]} 1 0`;
+    r.forEach((name, ci) => {
+      if (ci) row.appendChild(splitter("v", row, ci, sz.c[ri], key));
+      const el = T.get(name).el; el.style.flex = `${sz.c[ri][ci]} 1 0`; row.appendChild(el);
+    });
+    grid.appendChild(row);
+  });
   for (const name of order){ const t = T.get(name);
-    t.el.classList.toggle("hidden", !shown.includes(name));
+    t.el.classList.remove("hidden");
     t.el.classList.toggle("focus", name === active && shown.length > 1);
   }
+  if (hadFocus && hadFocus !== document.activeElement && T.get(active)) T.get(active).xt.focus();
   requestAnimationFrame(() => shown.forEach(nm => fitTerm(T.get(nm), true)));
   document.querySelectorAll("[data-layout]").forEach(b => b.classList.toggle("on", b.dataset.layout === layout));
   renderTabs();
+}
+function splitter(dir, parent, idx, weights, key){
+  // idx = index of the item after the splitter; resizes items idx-1 and idx
+  const sp = document.createElement("div"); sp.className = "split " + dir;
+  sp.addEventListener("pointerdown", e => {
+    e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add("drag"); document.body.classList.add("resizing");
+    const items = [...parent.children].filter(c => !c.classList.contains("split"));
+    const a = items[idx - 1], b = items[idx], H = dir === "h";
+    const pa = H ? a.offsetHeight : a.offsetWidth, pb = H ? b.offsetHeight : b.offsetWidth, w = weights[idx - 1] + weights[idx];
+    const start = H ? e.clientY : e.clientX;
+    const move = ev => {
+      const d = (H ? ev.clientY : ev.clientX) - start, min = 120;
+      const na = Math.max(min, Math.min(pa + pb - min, pa + d));
+      weights[idx - 1] = w * na / (pa + pb); weights[idx] = w - weights[idx - 1];
+      a.style.flex = `${weights[idx - 1]} 1 0`; b.style.flex = `${weights[idx]} 1 0`;
+    };
+    const up = () => { sp.removeEventListener("pointermove", move); sp.classList.remove("drag"); document.body.classList.remove("resizing");
+      localStorage.setItem("navi.sizes", JSON.stringify(sizes)); };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up, {once: true});
+  });
+  sp.addEventListener("dblclick", () => { weights.fill(1); delete sizes[key]; localStorage.setItem("navi.sizes", JSON.stringify(sizes)); layoutStage(); });
+  return sp;
 }
 document.querySelectorAll("[data-layout]").forEach(b => b.addEventListener("click", () => { layout = b.dataset.layout; LS.set("layout", layout); layoutStage(); T.get(active)?.xt.focus(); }));
 
