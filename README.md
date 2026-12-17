@@ -63,6 +63,20 @@ A workspace is any folder under `~/workspaces/`. Titles and descriptions come fr
 
 Picking a workspace in New session shows a **Repo** dropdown: the session starts in the workspace (so its notes and memory apply) but works in its own worktree of that repo.
 
+## Built with
+
+No frameworks, no build step, no npm/pip installs.
+
+| Layer | Tools |
+|---|---|
+| Server | Python 3 standard library only: `http.server` (HTTP), a hand-written WebSocket (RFC 6455), `pty` |
+| Sessions | [tmux](https://github.com/tmux/tmux) (hidden server, one session per terminal) and the [Claude Code](https://claude.com/claude-code) CLI |
+| Terminal in the app | [xterm.js](https://xtermjs.org) 5.5 with the fit and web-links addons (vendored) |
+| UI | One HTML file: plain JavaScript and CSS, Web Audio (chime), Notifications API |
+| App shell | Chrome or Edge as an installed web app (PWA: web manifest + service worker) |
+| Git | `git worktree` / `claude -w` for parallel sessions in one repo |
+| Windows glue | WSL interop: `wslpath`, PowerShell (folder picker, shortcuts), a Startup `.vbs` script |
+
 ## How it stays light
 
 - One Python stdlib process on `127.0.0.1:7377` (~20 MB); one HTML file plus vendored xterm.js (MIT).
