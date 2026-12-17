@@ -475,7 +475,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/sw.js":  # minimal service worker: makes Navi installable as an Edge app (crisp taskbar icon)
             return self._send(200, b"self.addEventListener('fetch', () => {});", "text/javascript")
         if path == "/manifest.webmanifest":
-            return self._send(200, {"id": "/", "name": "Navi", "short_name": "Navi", "start_url": "/", "scope": "/", "display": "standalone",
+            return self._send(200, {"id": "/", "name": "Navi", "short_name": "Navi", "start_url": "/", "scope": "/", "display": "standalone", "display_override": ["window-controls-overlay"],
                                     "background_color": "#0f1115", "theme_color": "#12141a",
                                     "icons": [{"src": "/assets/icon-48.png", "sizes": "48x48", "type": "image/png"}] +
                                              [{"src": f"/assets/app-{n}.png", "sizes": f"{n}x{n}", "type": "image/png"} for n in (192, 512)]}, "application/manifest+json")

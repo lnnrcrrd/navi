@@ -90,6 +90,10 @@ kbd{font:10.5px ui-monospace,Consolas,monospace;padding:1px 5px;border-radius:4p
 .tools{display:flex;align-items:center;gap:2px;padding-bottom:4px}
 .tools .iconbtn.on{color:var(--accent);background:var(--accent-soft)}
 .stage{flex:1;min-height:0;position:relative;background:var(--bg);padding:6px}
+/* installed app: Chrome's title bar is hidden (window-controls-overlay); our tab bar + brand row act as the title bar */
+.tabs{padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));min-height:max(38px, env(titlebar-area-height, 0px))}
+.tabs,.tablist,.brand{-webkit-app-region:drag;app-region:drag}
+.tab,.iconbtn,.brand img,button,input,kbd{-webkit-app-region:no-drag;app-region:no-drag}
 .grid{display:grid;gap:6px;height:100%}
 .tile{position:relative;border-radius:9px;border:1px solid var(--line);background:var(--term);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
 .tile.focus{border-color:var(--c);box-shadow:0 0 0 1px var(--c)}
