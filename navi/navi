@@ -49,6 +49,7 @@ def _text(content) -> str:
 def _parse(path: Path) -> dict:
     size = path.stat().st_size
     cwd = branch = prompt = None
+    headless = False
     turns = 0
     with path.open("rb") as f:
         for raw in f.read(HEAD).splitlines():
@@ -58,10 +59,11 @@ def _parse(path: Path) -> dict:
                 continue
             cwd = cwd or d.get("cwd")
             branch = branch or d.get("gitBranch")
+            headless = headless or d.get("entrypoint") == "sdk-cli"
             if prompt is None and d.get("type") == "user" and not d.get("isMeta") and not d.get("isSidechain"):
                 c = _text(d.get("message", {}).get("content"))
                 if c.strip() and not c.lstrip().startswith("<"):
-                    prompt = " ".join(c.split())
+                    prompt = " ".join(c[:2000].split())[:300]
             if cwd and prompt:
                 break
         f.seek(max(0, size - TAIL))
@@ -79,7 +81,8 @@ def _parse(path: Path) -> dict:
                 ai = d.get("aiTitle")
             if custom:
                 break
-    return {"cwd": cwd, "branch": branch, "title": custom or ai or prompt, "prompt": prompt, "size": size}
+    title = (custom or ai or prompt or "")[:300] or None
+    return {"cwd": cwd, "branch": branch, "title": title, "prompt": prompt, "size": size, "headless": headless, "v": 2}
 
 
 _roots: dict = {}
@@ -128,14 +131,24 @@ def workspaces() -> list:
     return out
 
 
+_live = (0.0, {})
+
+
 def live_cwds() -> dict:
-    """cwd -> count of running `claude` processes (cheap: /proc scan)."""
+    """cwd -> count of running `claude` processes (/proc scan, cached a few seconds)."""
+    global _live
+    if time.time() - _live[0] < 5:
+        return _live[1]
     out = {}
     for pid in os.listdir("/proc"):
         if not pid.isdigit():
             continue
         try:
-            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            fd = os.open(f"/proc/{pid}/cmdline", os.O_RDONLY)
+            try:
+                args = os.read(fd, 4096).split(b"\0")
+            finally:
+                os.close(fd)
             if not any(a.endswith(b"/claude") or a == b"claude" for a in args[:2]):
                 continue
             if b"-p" in args or b"--print" in args:
@@ -144,6 +157,7 @@ def live_cwds() -> dict:
             out[cwd] = out.get(cwd, 0) + 1
         except Exception:
             continue
+    _live = (time.time(), out)
     return out
 
 
@@ -160,9 +174,9 @@ def load_sessions() -> list:
             continue
         key, sig = str(p), [st.st_mtime, st.st_size]
         hit = cache.get(key)
-        meta = hit["meta"] if hit and hit["sig"] == sig and "size" in hit["meta"] else _parse(p)
+        meta = hit["meta"] if hit and hit["sig"] == sig and hit["meta"].get("v") == 2 else _parse(p)
         fresh[key] = {"sig": sig, "meta": meta}
-        if meta.get("title"):
+        if meta.get("title") and not meta.get("headless"):
             m = WT_RE.match(meta.get("cwd") or "")
             out.append({"sid": p.stem, "mtime": st.st_mtime, "repo": git_root(meta.get("cwd")),
                         "worktree": m.group(2) if m else None, **meta})
