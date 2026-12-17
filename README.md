@@ -1,76 +1,79 @@
-# ccm — Claude Code session manager
+# Navi
 
-A terminal UI for browsing and resuming your [Claude Code](https://claude.com/claude-code) sessions, with several sessions side by side in a tmux grid.
+<img src="navi/ui/assets/mascot.png" width="120" align="right" alt="Navi mascot: a one-eyed pink jelly">
 
-![ccm: sessions sidebar next to a 2x2 grid of Claude Code sessions](docs/screenshot.svg)
+*Hey, listen!* A tiny one-eyed jelly that keeps all your [Claude Code](https://claude.com/claude-code) sessions in one window.
 
-<sub>Mock-up with made-up sessions (regenerate with `tools/make_screenshot.py`).</sub>
+Navi is a light desktop app (WSL + Windows) for finding, resuming and running Claude Code sessions. Sessions run **inside the app**, in tabs or a grid, and keep running when you close the window.
 
-- Lists every session in `~/.claude/projects`, newest first, with project and title
-- Double-click or press Enter to resume; sessions tile up to 4 per window
-- Toggleable sessions sidebar inside a grid window
-- Detail box shows the full title, folder and branch of the highlighted session (or the one under the mouse)
-- Each pane gets its own colour; the focused pane is highlighted
-- Notifications: when a session finishes or needs input while you're not looking at it, its pane gets a ✔ DONE / ⏳ NEEDS YOU badge, its window tab a ●, and Windows shows a toast (WSL)
-- Runs on its own tmux server (`tmux -L ccm`), so your normal tmux setup is untouched
+![Navi: sidebar of workspaces and repos next to a 2x2 grid of Claude Code sessions](navi/docs/grid.png)
 
-## Requirements
+<sub>Screenshots use made-up sessions (`python3 navi/tools/demo.py`).</sub>
 
-- tmux ≥ 3.2
-- Python 3.8+ (standard library only)
-- `claude` on your `PATH`
+## Features
+
+- **Every session, organized, no config.** Reads `~/.claude/projects` and groups sessions into **Workspaces** (`~/workspaces/*`), **Repos** (by git root, worktrees included) and **Folders**, plus **Pinned** and **Archive**.
+- **Sessions run in the app.** Each one is a real terminal (xterm.js) backed by a hidden tmux session, so closing the window doesn't stop it; reopening reattaches. Tabs, or **Alt+G** for a 2×2 grid.
+- **Double-click to resume**, ▶ to open, ★ pin, ✎ rename, ⌫ archive. Transcripts are never touched.
+- **Know when a session needs you.** A finished session gets a DONE badge, a soft chime (🔔 mutes) and a desktop notification.
+- **Start anywhere.** New session (**Alt+N**) opens a folder browser starting at `~/code`, with breadcrumbs, search, Tab to descend, and a Windows folder picker.
+- **Automatic git worktrees.** Starting a second session in a repo that's already open gives it its own worktree (`claude -w`), so parallel work never collides. Also works for workspace sessions focused on one repo.
+- **Links open in Chrome**, including pages Claude opens itself (logins, docs).
+- **Installs as an app** (Chrome or Edge) with its own taskbar icon; starts with Windows so the pinned icon always works.
+
+| Start screen | New session |
+|---|---|
+| ![Start screen with workspace cards and recent sessions](navi/docs/home.png) | ![New session dialog with folder browser and worktree options](navi/docs/new.png) |
 
 ## Install
 
+Requirements: WSL2, Python 3.8+ (stdlib only), tmux ≥ 3.2, `claude` on your `PATH`, Chrome or Edge on Windows.
+
 ```bash
-git clone https://github.com/lnnrcrrd/ccm.git
-cd ccm && ./install.sh
-ccm
+git clone https://github.com/lnnrcrrd/navi.git
+cd navi/navi && ./install.sh   # `navi` command, Start-menu shortcut, start at Windows login
+navi                           # opens the app
+```
+
+Then click **⤓** in Navi's sidebar to install it as an app and pin it to the taskbar.
+
+```bash
+navi --stop    # stop the background server (sessions keep running in tmux)
 ```
 
 ## Keys
 
-| Where | Key | Action |
-|---|---|---|
-| list / sidebar | type | filter by title, project or branch |
-| list / sidebar | click | select (shows full details) |
-| list / sidebar | Enter / double-click | resume (or focus it if already open) |
-| list / sidebar | Ctrl-N | new session: asks for a folder, with live folder suggestions (↑↓ pick, Tab accept) |
-| list / sidebar | Ctrl-R | rescan sessions |
-| list / sidebar | Esc | clear filter, then detach (list) or close (sidebar) |
-| anywhere | F1 | sessions list |
-| anywhere | F2 | zoom / unzoom pane |
-| anywhere | F3 | next grid window |
-| anywhere | F4 | close pane |
-| grid | F5 | toggle sessions sidebar |
-| grid | Alt+arrows | move to the tile in that direction |
-| grid | F6 | cycle to the next tile |
-| any | F7 | sound on/off (🔇 in the status bar when off) |
+| Key | Action |
+|---|---|
+| Alt+N | New session |
+| Alt+K | Search sessions |
+| Alt+B | Toggle sidebar |
+| Alt+G | Single / grid view |
+| Alt+1…9, Ctrl+Tab, Alt+[ ] | Switch session |
+| Alt+W | End session (resumable later) |
+| Ctrl+C / Ctrl+V | Copy selection / paste |
 
-Run `ccm` again to re-attach; everything stays as you left it.
+## Workspaces
 
-## Notifications
-
-Add these Claude Code hooks to `~/.claude/settings.json` (merge with any existing ones):
+A workspace is any folder under `~/workspaces/`. Titles and descriptions come from an optional `~/engineering-brain/_meta/domains.json`:
 
 ```json
-{
-  "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/ccm --notify 2>/dev/null || true", "async": true }] }],
-    "Notification": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/ccm --notify 2>/dev/null || true", "async": true }] }]
-  }
-}
+{"domains": {"payments": {"title": "Payments", "specialty": "Checkout and billing.", "repos": ["~/code/checkout-api"]}}}
 ```
 
-The hook does nothing outside ccm. Badges clear when you focus the pane.
+Picking a workspace in New session shows a **Repo** dropdown: the session starts in the workspace (so its notes and memory apply) but works in its own worktree of that repo.
 
-Mute with F7 or `ccm --mute on|off|toggle` (toasts still show). Toasts play ccm's own soft "blip" chimes (`sounds/done.wav`, `sounds/input.wav`, made by `tools/make_sounds.py`) instead of the Windows sound. Each chime starts with ~2.5 s of silence so Bluetooth headphones wake up before the blip plays. To use your own, drop `done.wav` / `input.wav` into `~/.config/ccm/`.
+## How it stays light
 
-## Settings
+- One Python stdlib process on `127.0.0.1:7377` (~20 MB); one HTML file plus vendored xterm.js (MIT).
+- Terminals are tmux sessions on their own socket (`tmux -L ccm2`), bridged over a WebSocket; your normal tmux is untouched.
+- Session index cached by file mtime in `~/.cache/navi/`; pins, aliases and archive in `~/.config/navi/meta.json`.
+- New sessions start in ~0.1 s: your login shell's environment is captured once and reused.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `CCM_PER_WINDOW` | 4 | sessions per grid window |
-| `CCM_SIDEBAR_WIDTH` | 44 | sidebar width in columns |
+## Classic ccm
 
-These are read when the ccm tmux server starts (`tmux -L ccm kill-server` to restart it).
+The original terminal-only version (tmux + curses picker) still lives in [`bin/ccm`](bin/ccm). See [docs/ccm.md](docs/ccm.md).
+
+## Third-party
+
+xterm.js and its addons are vendored under the MIT license ([navi/ui/vendor/LICENSE-xterm](navi/ui/vendor/LICENSE-xterm)).

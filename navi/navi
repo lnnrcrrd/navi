@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""Navi — desktop session organizer for Claude Code (WSL).
+
+  navi            start the local server (if needed) and open the app window
+  navi --serve    run the server in the foreground
+  navi --stop     stop a running server
+
+A stdlib HTTP server on 127.0.0.1 reads ~/.claude/projects directly (no config) and serves one
+HTML page, opened as an Edge app window (same WebView2 engine Tauri would use, nothing to install).
+Sessions run inside the app: each is a hidden tmux session (tmux socket "ccm2" — the old name, kept so running sessions survive — so it survives closing the window)
+streamed to an xterm.js terminal over a WebSocket. The server exits after IDLE_MIN with no requests/terminals.
+"""
+import base64, fcntl, hashlib, json, os, pty, re, select, shlex, shutil, signal, struct, subprocess, sys, termios, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOME = Path.home()
+PROJECTS = HOME / ".claude" / "projects"
+WORKSPACES = HOME / "workspaces"
+DOMAINS = HOME / "engineering-brain" / "_meta" / "domains.json"
+CACHE = HOME / ".cache" / "navi" / "index.json"
+META = HOME / ".config" / "navi" / "meta.json"
+PIDFILE = HOME / ".cache" / "navi" / f"server-{os.environ.get('NAVI_PORT', '7377')}.pid"
+UI = Path(os.path.realpath(__file__)).parent / "ui" / "index.html"
+PORT = int(os.environ.get("NAVI_PORT", "7377"))
+IDLE_MIN = int(os.environ.get("NAVI_IDLE_MIN", "0"))  # 0 = stay up (≈20 MB); the installed app needs it
+DISTRO = os.environ.get("WSL_DISTRO_NAME", "")
+HEAD, TAIL = 256 * 1024, 256 * 1024
+TCONF = Path(os.path.realpath(__file__)).parent / "tmux.conf"
+TMUX = ["tmux", "-L", os.environ.get("NAVI_SOCKET", "ccm2"), "-f", str(TCONF)]
+VENDOR = UI.parent / "vendor"
+active_ws = 0
+EDGE = next((p for p in ("/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                         "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe") if os.path.exists(p)), None)
+CLAUDE = shutil.which("claude") or str(HOME / ".local" / "bin" / "claude")  # absolute: login shells may not have it on PATH
+CHROME = next((p for p in ("/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+                            "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe") if os.path.exists(p)), None)
+last_hit = time.time()
+lock = threading.Lock()
+
+
+# ---------------------------------------------------------------- index
+def _text(content) -> str:
+    if isinstance(content, list):
+        content = " ".join(x.get("text", "") for x in content if isinstance(x, dict) and x.get("type") == "text")
+    return content if isinstance(content, str) else ""
+
+
+def _parse(path: Path) -> dict:
+    size = path.stat().st_size
+    cwd = branch = prompt = None
+    turns = 0
+    with path.open("rb") as f:
+        for raw in f.read(HEAD).splitlines():
+            try:
+                d = json.loads(raw)
+            except Exception:
+                continue
+            cwd = cwd or d.get("cwd")
+            branch = branch or d.get("gitBranch")
+            if prompt is None and d.get("type") == "user" and not d.get("isMeta") and not d.get("isSidechain"):
+                c = _text(d.get("message", {}).get("content"))
+                if c.strip() and not c.lstrip().startswith("<"):
+                    prompt = " ".join(c.split())
+            if cwd and prompt:
+                break
+        f.seek(max(0, size - TAIL))
+        custom = ai = None
+        for raw in reversed(f.read().splitlines()):
+            if b"-title" not in raw:
+                continue
+            try:
+                d = json.loads(raw)
+            except Exception:
+                continue
+            if d.get("type") == "custom-title" and not custom:
+                custom = d.get("customTitle")
+            elif d.get("type") == "ai-title" and not ai:
+                ai = d.get("aiTitle")
+            if custom:
+                break
+    return {"cwd": cwd, "branch": branch, "title": custom or ai or prompt, "prompt": prompt, "size": size}
+
+
+_roots: dict = {}
+
+
+WT_RE = re.compile(r"^(.*?)/\.claude/worktrees/([^/]+)")
+
+
+def git_root(cwd: str):
+    if not cwd:
+        return None
+    m = WT_RE.match(cwd)
+    if m:  # Claude worktree (claude -w): belongs to the main repo
+        return m.group(1)
+    if cwd in _roots:
+        return _roots[cwd]
+    p, root = Path(cwd), None
+    for q in (p, *p.parents):
+        if (q / ".git").exists():
+            root = str(q)
+            break
+        if q == HOME:
+            break
+    if root == str(HOME):  # a dotfiles repo in ~ shouldn't swallow every home-folder session
+        root = None
+    _roots[cwd] = root
+    return root
+
+
+def load_domains() -> dict:
+    try:
+        return json.loads(DOMAINS.read_text()).get("domains", {})
+    except Exception:
+        return {}
+
+
+def workspaces() -> list:
+    doms = load_domains()
+    out = []
+    names = sorted({*(p.name for p in WORKSPACES.iterdir() if p.is_dir())} if WORKSPACES.exists() else set())
+    for n in names:
+        d = doms.get(n, {})
+        out.append({"id": n, "path": str(WORKSPACES / n), "title": d.get("desktop_name") or d.get("title") or n,
+                    "specialty": d.get("specialty", ""),
+                    "repos": [os.path.expanduser(r) for r in d.get("repos", [])]})
+    return out
+
+
+def live_cwds() -> dict:
+    """cwd -> count of running `claude` processes (cheap: /proc scan)."""
+    out = {}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            if not any(a.endswith(b"/claude") or a == b"claude" for a in args[:2]):
+                continue
+            if b"-p" in args or b"--print" in args:
+                continue
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+            out[cwd] = out.get(cwd, 0) + 1
+        except Exception:
+            continue
+    return out
+
+
+def load_sessions() -> list:
+    try:
+        cache = json.loads(CACHE.read_text())
+    except Exception:
+        cache = {}
+    out, fresh = [], {}
+    for p in PROJECTS.glob("*/*.jsonl"):
+        try:
+            st = p.stat()
+        except FileNotFoundError:
+            continue
+        key, sig = str(p), [st.st_mtime, st.st_size]
+        hit = cache.get(key)
+        meta = hit["meta"] if hit and hit["sig"] == sig and "size" in hit["meta"] else _parse(p)
+        fresh[key] = {"sig": sig, "meta": meta}
+        if meta.get("title"):
+            m = WT_RE.match(meta.get("cwd") or "")
+            out.append({"sid": p.stem, "mtime": st.st_mtime, "repo": git_root(meta.get("cwd")),
+                        "worktree": m.group(2) if m else None, **meta})
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE.write_text(json.dumps(fresh))
+    live = live_cwds()
+    now = time.time()
+    # a session is "live" if a claude process runs in its cwd and it was written to recently
+    by_cwd: dict = {}
+    for s in out:
+        by_cwd.setdefault(s["cwd"], []).append(s)
+    for cwd, ss in by_cwd.items():
+        n = live.get(cwd, 0)
+        for s in sorted(ss, key=lambda s: -s["mtime"])[:n]:
+            if now - s["mtime"] < 6 * 3600:
+                s["live"] = True
+    out.sort(key=lambda s: s["mtime"], reverse=True)
+    return out
+
+
+def preview(sid: str, n: int = 8) -> list:
+    for p in PROJECTS.glob(f"*/{sid}.jsonl"):
+        size = p.stat().st_size
+        with p.open("rb") as f:
+            f.seek(max(0, size - 512 * 1024))
+            lines = f.read().splitlines()
+        msgs = []
+        for raw in reversed(lines):
+            try:
+                d = json.loads(raw)
+            except Exception:
+                continue
+            if d.get("isSidechain") or d.get("isMeta") or d.get("type") not in ("user", "assistant"):
+                continue
+            t = _text(d.get("message", {}).get("content")).strip()
+            if not t or t.startswith("<"):
+                continue
+            if msgs and msgs[-1]["role"] == "assistant" == d["type"]:
+                msgs[-1]["text"] = (t[:1500] + "\n\n" + msgs[-1]["text"])[:3000]  # one bubble per turn
+            else:
+                msgs.append({"role": d["type"], "text": t[:3000], "ts": d.get("timestamp")})
+            if sum(m["role"] == "user" for m in msgs) >= n // 2 or len(msgs) >= n * 2:
+                break
+        return list(reversed(msgs))
+    return []
+
+
+# ---------------------------------------------------------------- meta (pins, aliases, archive)
+def read_meta() -> dict:
+    try:
+        return json.loads(META.read_text())
+    except Exception:
+        return {"pinned": [], "archived": [], "alias": {}}
+
+
+def write_meta(m: dict):
+    META.parent.mkdir(parents=True, exist_ok=True)
+    tmp = META.with_suffix(".tmp")
+    tmp.write_text(json.dumps(m, indent=1))
+    tmp.replace(META)
+
+
+# ---------------------------------------------------------------- tmux backend (one tmux session per app tab)
+def tmux(*args) -> subprocess.CompletedProcess:
+    return subprocess.run([*TMUX, *args], capture_output=True, text=True)
+
+
+def open_terms() -> list:
+    r = tmux("list-sessions", "-F", "#{session_name}\t#{session_created}\t#{@sid}\t#{@cwd}\t#{@title}\t#{session_attached}\t#{@repo}\t#{@wt}")
+    out = []
+    for line in r.stdout.splitlines():
+        name, created, sid, cwd, title, att, repo, wt = (line.split("\t") + [""] * 8)[:8]
+        out.append({"name": name, "created": int(created or 0), "sid": sid, "cwd": cwd, "title": title,
+                    "attached": att != "0", "repo": repo, "wt": wt})
+    return out
+
+
+ENVFILE = HOME / ".cache" / "navi" / "login-env.json"
+SKIP_ENV = {"TMUX", "TMUX_PANE", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "TERM_PROGRAM", "COLUMNS", "LINES", "WINDOWID"}
+
+
+def capture_login_env():
+    """Your interactive zsh takes seconds to start; capture its environment once (in the background) and
+    start claude directly with it, so resuming is instant."""
+    shell = os.environ.get("SHELL", "/bin/bash")
+    try:
+        out = subprocess.run([shell, "-lic", "env -0"], capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
+                             cwd=str(HOME)).stdout
+        env = dict(kv.split("=", 1) for kv in out.decode(errors="replace").split("\0") if "=" in kv)
+        if "PATH" in env:
+            ENVFILE.parent.mkdir(parents=True, exist_ok=True)
+            ENVFILE.write_text(json.dumps({k: v for k, v in env.items() if k not in SKIP_ENV and "\n" not in v}))
+    except Exception:
+        pass
+
+
+def login_env() -> dict:
+    try:
+        env = json.loads(ENVFILE.read_text())
+    except Exception:
+        env = {k: v for k, v in os.environ.items() if k not in SKIP_ENV}
+    env["BROWSER"] = f"{os.path.realpath(__file__)} --open-url"  # links claude opens go to Chrome
+    return env
+
+
+def open_url(url: str) -> bool:
+    if not re.match(r"^https?://", url or "") or len(url) > 4000:
+        return False
+    exe = CHROME or EDGE
+    if not exe:
+        return False
+    subprocess.Popen([exe, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, cwd="/mnt/c")
+    return True
+
+
+def make_worktree(repo: str, name: str) -> str:
+    """git worktree at <repo>/.claude/worktrees/<name> on branch <name> (same place `claude -w` uses)."""
+    path = Path(repo) / ".claude" / "worktrees" / name
+    if path.exists():
+        return str(path)
+    r = subprocess.run(["git", "-C", repo, "worktree", "add", "-b", name, str(path)], capture_output=True, text=True)
+    if r.returncode:  # branch exists already: check it out instead
+        r = subprocess.run(["git", "-C", repo, "worktree", "add", str(path), name], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError("git worktree failed: " + r.stderr.strip()[:300])
+    return str(path)
+
+
+def focus_args(repo: str, wt: str) -> str:
+    """claude args that point a workspace session at one repo (optionally its worktree)."""
+    target = wt or repo
+    msg = (f"This session works on the {Path(repo).name} repo in its own git worktree at {wt} "
+           f"(branch {Path(wt).name}). Make all code changes, git commands and test runs there, not in {repo}."
+           if wt else f"This session focuses on the {Path(repo).name} repo at {repo}.")
+    return f" --add-dir {shlex.quote(target)} --append-system-prompt {shlex.quote(msg)}"
+
+
+def start_term(cwd: str, sid: str = "", title: str = "", worktree=None, repo: str = "", wt: str = "") -> str:
+    for t in open_terms():
+        if sid and t["sid"] == sid:
+            return t["name"]
+    name = sid or f"new-{int(time.time() * 1000)}"
+    cmd = f"exec {shlex.quote(CLAUDE)} --resume {sid}" if sid else f"exec {shlex.quote(CLAUDE)}"
+    if sid and not repo:  # resuming a workspace session that was pointed at a repo/worktree
+        saved = read_meta().get("focus", {}).get(sid)
+        if saved and os.path.isdir(saved.get("wt") or saved.get("repo", "")):
+            repo, wt = saved["repo"], saved.get("wt", "")
+    if repo:
+        cmd += focus_args(repo, wt)
+    elif worktree is not None and not sid:  # isolated git worktree (claude -w [name])
+        cmd += " -w" + (f" {shlex.quote(worktree)}" if worktree else "")
+    envs = [a for k, v in login_env().items() for a in ("-e", f"{k}={v}")]
+    r = tmux("new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", cwd, *envs, cmd)
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip() or "tmux failed")
+    for k, v in (("@sid", sid), ("@cwd", cwd), ("@title", title), ("@repo", repo), ("@wt", wt)):
+        tmux("set", "-t", name, k, v)
+    return name
+
+
+def link_new_terms(sessions: list):
+    """A tab started with plain `claude` learns its session id once the transcript file appears."""
+    terms = open_terms()
+    taken = {o["sid"] for o in terms}
+    for t in terms:
+        if t["sid"]:
+            continue
+        cand = [s for s in sessions if s["cwd"] == t["cwd"] and s["mtime"] >= t["created"] - 5 and s["sid"] not in taken]
+        if cand:
+            s = min(cand, key=lambda s: s["mtime"])
+            tmux("set", "-t", t["name"], "@sid", s["sid"])
+            taken.add(s["sid"])
+            if t.get("repo"):
+                m = read_meta()
+                m.setdefault("focus", {})[s["sid"]] = {"repo": t["repo"], "wt": t.get("wt", "")}
+                write_meta(m)
+
+
+# ---------------------------------------------------------------- websocket <-> pty (tmux attach)
+def ws_recv(sock):
+    def read(n):
+        b = b""
+        while len(b) < n:
+            c = sock.recv(n - len(b))
+            if not c:
+                raise ConnectionError
+            b += c
+        return b
+    h = read(2)
+    op, ln = h[0] & 0x0F, h[1] & 0x7F
+    if ln == 126:
+        ln = struct.unpack(">H", read(2))[0]
+    elif ln == 127:
+        ln = struct.unpack(">Q", read(8))[0]
+    mask = read(4) if h[1] & 0x80 else b"\0\0\0\0"
+    data = bytes(x ^ mask[i % 4] for i, x in enumerate(read(ln)))
+    return op, data
+
+
+def ws_send(sock, data: bytes, op: int = 2):
+    n = len(data)
+    hdr = bytes([0x80 | op]) + (bytes([n]) if n < 126 else bytes([126]) + struct.pack(">H", n) if n < 65536
+                                 else bytes([127]) + struct.pack(">Q", n))
+    sock.sendall(hdr + data)
+
+
+def pty_bridge(sock, name: str):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ["TERM"] = "xterm-256color"
+        os.environ.pop("TMUX", None)
+        os.execvp("tmux", [*TMUX, "attach", "-t", name])
+    wlock = threading.Lock()
+
+    def pump():  # pty -> browser
+        try:
+            while True:
+                r, _, _ = select.select([fd], [], [], 30)
+                if not r:
+                    continue
+                data = os.read(fd, 65536)
+                if not data:
+                    break
+                with wlock:
+                    ws_send(sock, data)
+        except Exception:
+            pass
+        try:
+            with wlock:
+                ws_send(sock, b"", 8)
+        except Exception:
+            pass
+    threading.Thread(target=pump, daemon=True).start()
+    try:
+        while True:
+            op, data = ws_recv(sock)
+            if op == 8:
+                break
+            if op == 9:
+                with wlock:
+                    ws_send(sock, data, 10)
+            elif op == 2:
+                os.write(fd, data)
+            elif op == 1:
+                m = json.loads(data)
+                if "cols" in m:
+                    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", m["rows"], m["cols"], 0, 0))
+    except Exception:
+        pass
+    finally:
+        try:
+            os.kill(pid, signal.SIGHUP)  # detach only: the tmux session (and claude) keeps running
+        except Exception:
+            pass
+        try:
+            os.waitpid(pid, 0)
+            os.close(fd)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- http
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # required for the WebSocket upgrade
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        b = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def websocket(self, name: str):
+        global active_ws
+        if not re.fullmatch(r"[\w-]+", name) or self.headers.get("Origin") not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"):
+            return self._send(403, {"error": "forbidden"})
+        if tmux("has-session", "-t", name).returncode:
+            return self._send(404, {"error": "no such terminal"})
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", acc)
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        active_ws += 1
+        try:
+            pty_bridge(self.connection, name)
+        finally:
+            active_ws -= 1
+
+    def do_GET(self):
+        global last_hit
+        last_hit = time.time()
+        path = self.path.split("?")[0]
+        if path.startswith("/ws/"):
+            return self.websocket(path[4:])
+        if path.startswith("/vendor/"):
+            f = VENDOR / Path(path).name
+            if f.is_file():
+                ct = "text/css" if f.suffix == ".css" else "text/javascript"
+                return self._send(200, f.read_bytes(), ct + "; charset=utf-8")
+        if path == "/sw.js":  # minimal service worker: makes Navi installable as an Edge app (crisp taskbar icon)
+            return self._send(200, b"self.addEventListener('fetch', () => {});", "text/javascript")
+        if path == "/manifest.webmanifest":
+            return self._send(200, {"id": "/", "name": "Navi", "short_name": "Navi", "start_url": "/", "scope": "/", "display": "standalone",
+                                    "background_color": "#0f1115", "theme_color": "#12141a",
+                                    "icons": [{"src": "/assets/icon-48.png", "sizes": "48x48", "type": "image/png"}] +
+                                             [{"src": f"/assets/app-{n}.png", "sizes": f"{n}x{n}", "type": "image/png"} for n in (192, 512)]}, "application/manifest+json")
+        if path.startswith("/assets/"):
+            f = UI.parent / "assets" / Path(path).name
+            ct = {".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}.get(f.suffix)
+            if f.is_file() and ct:
+                return self._send(200, f.read_bytes(), ct)
+        if path in ("/", "/index.html"):
+            return self._send(200, UI.read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/state":
+            with lock:
+                ss = load_sessions()
+                link_new_terms(ss)
+                return self._send(200, {"sessions": ss, "workspaces": workspaces(), "terms": open_terms(),
+                                        "meta": read_meta(), "home": str(HOME)})
+        m = re.fullmatch(r"/api/preview/([\w-]+)", path)
+        if m:
+            return self._send(200, preview(m.group(1)))
+        if path == "/api/ping":
+            return self._send(200, {"ok": True})
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        global last_hit
+        last_hit = time.time()
+        # only same-origin requests from the app page
+        if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"):
+            return self._send(403, {"error": "origin"})
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+        except Exception:
+            return self._send(400, {"error": "bad json"})
+        if self.path == "/api/open":
+            sid, cwd = body.get("sid", ""), body.get("cwd") or str(HOME)
+            if not os.path.isdir(cwd) and WT_RE.match(cwd):
+                cwd = WT_RE.match(cwd).group(1)
+            if not re.fullmatch(r"[\w-]+", sid) or not os.path.isdir(cwd):
+                return self._send(400, {"error": "bad session"})
+            try:
+                return self._send(200, {"name": start_term(cwd, sid, body.get("title", ""))})
+            except Exception as e:
+                return self._send(500, {"error": str(e)})
+        if self.path == "/api/new":
+            cwd = str(_resolve(body.get("cwd") or ""))
+            if not os.path.isdir(cwd):
+                return self._send(400, {"error": f"no such folder: {cwd}"})
+            try:
+                wt = body.get("worktree")
+                repo = os.path.expanduser(body.get("repo") or "")
+                if repo:  # workspace session focused on one repo, optionally in its own worktree
+                    if not _is_repo(Path(repo)):
+                        return self._send(400, {"error": f"not a git repo: {repo}"})
+                    if wt == "auto":
+                        busy = any(t.get("repo") == repo or git_root(t["cwd"]) == repo for t in open_terms() if t["cwd"])
+                        wt = time.strftime("s-%m%d-%H%M%S") if busy else None
+                    elif wt == "":
+                        wt = time.strftime("s-%m%d-%H%M%S")
+                    wpath = make_worktree(repo, re.sub(r"[^\w.-]", "-", wt)[:60]) if wt else ""
+                    return self._send(200, {"name": start_term(cwd, "", body.get("title") or Path(cwd).name, None, repo, wpath),
+                                            "worktree": Path(wpath).name if wpath else None})
+                if wt == "auto":  # own worktree only when another session already works in this repo
+                    root = git_root(cwd)
+                    busy = root and any(git_root(t["cwd"]) == root for t in open_terms() if t["cwd"])
+                    wt = time.strftime("s-%m%d-%H%M%S") if busy else None
+                if wt == "" and not git_root(cwd):  # "Always" in a non-repo folder: just start normally
+                    wt = None
+                if wt is not None:
+                    wt = re.sub(r"[^\w.-]", "-", str(wt))[:60]
+                    if not git_root(cwd):
+                        return self._send(400, {"error": "worktrees need a git repo folder"})
+                return self._send(200, {"name": start_term(cwd, "", body.get("title") or Path(cwd).name, wt), "worktree": wt})
+            except Exception as e:
+                return self._send(500, {"error": str(e)})
+        if self.path == "/api/repos":  # git repos a workspace can focus on
+            out = []
+            for r in body.get("roots", []):
+                p = Path(os.path.expanduser(r))
+                if _is_repo(p):
+                    out.append(str(p))
+                elif p.is_dir():
+                    out += [str(k) for k in sorted(p.iterdir(), key=lambda k: k.name.lower()) if k.is_dir() and _is_repo(k)]
+            return self._send(200, out)
+        if self.path == "/api/close":
+            name = body.get("name", "")
+            if re.fullmatch(r"[\w-]+", name):
+                tmux("kill-session", "-t", name)
+            return self._send(200, {"ok": True})
+        if self.path == "/api/meta":
+            with lock:
+                m = read_meta()
+                sid, op = body.get("sid", ""), body.get("op")
+                for k in ("pinned", "archived"):
+                    m.setdefault(k, [])
+                m.setdefault("alias", {})
+                if op in ("pin", "archive"):
+                    k = "pinned" if op == "pin" else "archived"
+                    m[k] = [x for x in m[k] if x != sid] if sid in m[k] else m[k] + [sid]
+                elif op == "alias":
+                    if body.get("value"):
+                        m["alias"][sid] = body["value"][:200]
+                    else:
+                        m["alias"].pop(sid, None)
+                write_meta(m)
+                return self._send(200, m)
+        if self.path == "/api/dirs":
+            return self._send(200, {"base": str(BASE), "home": str(HOME), **dir_suggestions(body.get("q", ""), body.get("cur", ""))})
+        if self.path == "/api/openurl":
+            return self._send(200, {"ok": open_url(body.get("url", ""))})
+        if self.path == "/api/browse":
+            try:
+                return self._send(200, {"path": browse_folder()})
+            except Exception as e:
+                return self._send(500, {"error": str(e)})
+        self._send(404, {"error": "not found"})
+
+
+BASE = Path(os.path.expanduser(os.environ.get("NAVI_BASE", "~/code")))
+SKIP_DIRS = {"node_modules", "vendor", "dist", "build", "__pycache__", "venv", ".venv", "target", "coverage"}
+_dir_index: dict = {}
+
+
+def _resolve(q: str) -> Path:
+    """Paths are relative to BASE (~/code) unless they start with ~ or /."""
+    q = q.strip()
+    return Path(os.path.expanduser(q)) if q.startswith(("~", "/")) else BASE / q
+
+
+def _rel(p: Path) -> str:
+    try:
+        return str(p.relative_to(BASE))
+    except ValueError:
+        return str(p).replace(str(HOME), "~", 1)
+
+
+def _is_repo(p: Path) -> bool:
+    try:
+        return (p / ".git").exists()
+    except OSError:
+        return False
+
+
+ROOT_SKIP = {"/proc", "/sys", "/dev", "/run", "/mnt", "/snap", "/boot", "/lost+found", "/tmp/.X11-unix"}
+
+
+def dir_index(root: Path = None) -> list:
+    """Folders up to 3 levels under `root` (default ~/code; cached 60 s) for fuzzy search."""
+    root = root or BASE
+    depth_max = 3 if root != Path("/") else 2
+    key = str(root)
+    hit = _dir_index.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    out = []
+
+    def walk(d: Path, depth: int):
+        try:
+            entries = sorted((e for e in os.scandir(d) if e.is_dir(follow_symlinks=False)), key=lambda e: e.name.lower())
+        except Exception:
+            return
+        for e in entries:
+            if e.name.startswith(".") or e.name in SKIP_DIRS:
+                continue
+            p = Path(e.path)
+            if str(p) in ROOT_SKIP:
+                continue
+            out.append(p)
+            if depth < depth_max and not (depth >= 2 and _is_repo(d)):
+                walk(p, depth + 1)
+    walk(root, 1)
+    _dir_index[key] = (time.time(), out)
+    return out
+
+
+def dir_suggestions(q: str, cur: str = "", limit: int = 60) -> dict:
+    """List/search folders. `cur` is the folder being browsed (default ~/code); `q` filters it:
+    empty = its subfolders, text = fuzzy search below it, a path with / = that subfolder (relative to cur,
+    or absolute with ~ or /)."""
+    curp = Path(os.path.expanduser(cur)) if cur else BASE
+    if not curp.is_dir():
+        curp = BASE
+    item = lambda p: {"name": str(p.relative_to(curp)) if str(p).startswith(str(curp).rstrip("/") + "/") else str(p).replace(str(HOME), "~", 1),
+                      "abs": str(p), "git": _is_repo(p)}
+
+    def kids(d: Path):
+        try:
+            return sorted((Path(e.path) for e in os.scandir(d) if e.is_dir() and not e.name.startswith(".")
+                           and e.name not in SKIP_DIRS and e.path not in ROOT_SKIP), key=lambda p: p.name.lower())
+        except Exception:
+            return []
+    q = (q or "").strip()
+    out = {"cur": str(curp), "items": []}
+    if not q:
+        out["items"] = [item(k) for k in kids(curp)[:300]]
+        return out
+    if "/" in q or q.startswith("~"):
+        full = Path(os.path.expanduser(q)) if q.startswith(("~", "/")) else curp / q
+        parent, frag = (full, "") if q.endswith("/") else (full.parent, full.name.lower())
+        ks = kids(parent)
+        ks = [k for k in ks if k.name.lower().startswith(frag)] + [k for k in ks if frag and frag in k.name.lower() and not k.name.lower().startswith(frag)]
+        out["items"] = [item(k) for k in ks[:limit]]
+        return out
+    ql = q.lower()
+
+    def score(p: Path):
+        name, rel = p.name.lower(), str(p).lower()
+        if name == ql: return 0
+        if name.startswith(ql): return 1
+        if ql in name: return 2
+        if ql in rel[len(str(curp)):]: return 3
+        it = iter(rel[len(str(curp)):])
+        return 4 if all(c in it for c in ql) else None
+    ranked = sorted(((sc, len(str(p)), p) for p in dir_index(curp) if (sc := score(p)) is not None), key=lambda x: x[:2])
+    out["items"] = [item(p) for _, _, p in ranked[:limit]]
+    return out
+
+
+def browse_folder():
+    """Native Windows folder picker (starts in ~/code); returns a WSL path or None."""
+    ps = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    start = subprocess.run(["wslpath", "-w", str(BASE)], capture_output=True, text=True).stdout.strip()
+    script = ("Add-Type -AssemblyName System.Windows.Forms;$f=New-Object System.Windows.Forms.FolderBrowserDialog;"
+              "$f.Description='Start a Claude session in…';$f.ShowNewFolderButton=$true;"
+              f"$f.SelectedPath='{start}';"
+              "$w=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
+              "if($f.ShowDialog($w) -eq 'OK'){$f.SelectedPath}")
+    r = subprocess.run([ps, "-NoProfile", "-STA", "-Command", script], capture_output=True, text=True, cwd="/mnt/c", timeout=600)
+    win = r.stdout.strip()
+    if not win:
+        return None
+    return subprocess.run(["wslpath", "-u", win], capture_output=True, text=True).stdout.strip() or None
+
+
+# ---------------------------------------------------------------- process management
+def running() -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/ping", timeout=0.5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def serve():
+    PIDFILE.parent.mkdir(parents=True, exist_ok=True)
+    PIDFILE.write_text(str(os.getpid()))
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    threading.Thread(target=capture_login_env, daemon=True).start()
+
+    def reaper():
+        while True:
+            time.sleep(30)
+            if IDLE_MIN and active_ws == 0 and time.time() - last_hit > IDLE_MIN * 60:
+                srv.shutdown()
+                return
+    threading.Thread(target=reaper, daemon=True).start()
+    try:
+        srv.serve_forever()
+    finally:
+        PIDFILE.unlink(missing_ok=True)
+
+
+EDGE_DATA = None
+
+
+def installed_app():
+    """(browser exe, profile dir, app id) of Navi installed as a Chrome (preferred) or Edge app, else None.
+    Cached in ~/.config/navi/app.json."""
+    f = META.parent / "app.json"
+    lad = subprocess.run(["cmd.exe", "/c", "echo %LOCALAPPDATA%"], capture_output=True, text=True, cwd="/mnt/c").stdout.strip()
+    root = Path(subprocess.run(["wslpath", "-u", lad], capture_output=True, text=True).stdout.strip())
+    browsers = [(CHROME, root / "Google/Chrome/User Data"), (EDGE, root / "Microsoft/Edge/User Data")]
+    try:
+        c = json.loads(f.read_text())
+        if c["exe"] == CHROME and (Path(c["data"]) / c["profile"] / "Web Applications/Manifest Resources" / c["id"]).is_dir():
+            return c["exe"], c["profile"], c["id"]
+    except Exception:
+        pass
+    url = f"127.0.0.1:{PORT}".encode()
+    for exe, data in browsers:
+        if not exe or not data.is_dir():
+            continue
+        for prof in sorted(p for p in data.iterdir() if (p / "Web Applications/Manifest Resources").is_dir()):
+            try:
+                ids = [d.name for d in (prof / "Web Applications/Manifest Resources").iterdir() if d.is_dir()]
+                blob = b"".join(p.read_bytes() for p in (prof / "Sync Data" / "LevelDB").glob("*.l*"))
+            except Exception:
+                continue
+            for i in ids:
+                if any(url in blob[max(0, m.start() - 600): m.end() + 600] for m in re.finditer(i.encode(), blob)):
+                    if exe == CHROME:  # only cache Chrome: an Edge install is re-checked so a later Chrome install wins
+                        f.parent.mkdir(parents=True, exist_ok=True)
+                        f.write_text(json.dumps({"exe": exe, "data": str(data), "profile": prof.name, "id": i}))
+                    return exe, prof.name, i
+    return None
+
+
+def main():
+    if "--serve" in sys.argv:
+        return serve()
+    if "--daemon" in sys.argv:  # start the server in the background (Windows login), no window
+        if not running():
+            (HOME / ".cache" / "navi").mkdir(parents=True, exist_ok=True)
+            log = open(HOME / ".cache" / "navi" / "server.log", "a")
+            subprocess.Popen([sys.executable, os.path.realpath(__file__), "--serve"], stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=log, start_new_session=True)
+            for _ in range(40):
+                if running():
+                    break
+                time.sleep(0.1)
+        return
+    if "--open-url" in sys.argv:
+        return open_url(sys.argv[-1])
+    if "--stop" in sys.argv:
+        try:
+            os.kill(int(PIDFILE.read_text()), signal.SIGTERM)
+            print("stopped")
+        except Exception:
+            print("not running")
+        return
+    if not running():
+        log = open(HOME / ".cache" / "navi" / "server.log", "a") if (HOME / ".cache" / "navi").exists() else subprocess.DEVNULL
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "--serve"], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, start_new_session=True)
+        for _ in range(40):
+            if running():
+                break
+            time.sleep(0.1)
+    url = f"http://127.0.0.1:{PORT}/"
+    app = installed_app()
+    browser = CHROME or EDGE
+    if app or browser:
+        exe, prof, app_id = app or (browser, None, None)
+        subprocess.Popen([exe, f"--profile-directory={prof}", f"--app-id={app_id}"] if app_id else [exe, f"--app={url}", "--window-size=1280,820"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd="/mnt/c")
+    else:
+        print(url)
+
+
+if __name__ == "__main__":
+    main()

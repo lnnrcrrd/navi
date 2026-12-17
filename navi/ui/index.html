@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navi</title>
+<link rel="icon" href="/assets/icon-16.png?v=3" sizes="16x16" type="image/png">
+<link rel="icon" href="/assets/icon-32.png?v=3" sizes="32x32" type="image/png">
+<link rel="icon" href="/assets/icon-48.png?v=3" sizes="48x48" type="image/png">
+<link rel="icon" href="/assets/app-192.png?v=4" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="/assets/app-192.png?v=4">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#12141a">
+<link rel="stylesheet" href="/vendor/xterm.css">
+<style>
+:root{
+  --bg:#0f1115; --panel:#151821; --side:#12141a; --line:#242833; --text:#e6e8ee; --muted:#9aa1ad; --faint:#646b78;
+  --accent:#8b7fff; --accent-soft:#25224a; --hover:#1c1f28; --sel:#24214a; --live:#22c55e; --done:#22c55e; --wait:#f5b301;
+  --shadow:0 10px 40px rgba(0,0,0,.55); --term:#0b0d12;
+}
+@media (prefers-color-scheme: light){
+  :root{ --bg:#f4f5f8; --panel:#ffffff; --side:#eceef3; --line:#dfe2e8; --text:#1b1f27; --muted:#5f6673; --faint:#9aa1ad;
+    --accent:#6d5efc; --accent-soft:#ecebff; --hover:#e4e6ec; --sel:#e3e0ff; --shadow:0 10px 40px rgba(20,20,40,.18); }
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+input{font:inherit;color:inherit}
+kbd{font:10.5px ui-monospace,Consolas,monospace;padding:1px 5px;border-radius:4px;background:var(--hover);color:var(--muted);border:1px solid var(--line)}
+.app{display:grid;grid-template-columns:var(--sw,290px) 1fr;height:100vh}
+.app.noside{grid-template-columns:1fr}
+.app.noside .side{display:none}
+
+/* ---------- sidebar */
+.side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0}
+.brand{display:flex;align-items:center;gap:8px;padding:12px 12px 8px}
+.brand b{font-size:14px;flex:1}
+.logo{width:22px;height:22px}
+.iconbtn{width:26px;height:26px;border-radius:7px;display:inline-grid;place-items:center;color:var(--muted)}
+.iconbtn:hover{background:var(--hover);color:var(--text)}
+.search{margin:0 10px 8px;display:flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 9px}
+.search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.search input{border:0;outline:0;background:none;flex:1;min-width:0}
+.newbtn{margin:0 10px 8px;padding:7px 10px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.newbtn kbd{background:rgba(255,255,255,.18);color:#fff;border:0}
+.tree{overflow:auto;flex:1;padding:0 6px 20px}
+.sect{margin:12px 6px 2px;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--faint);font-weight:650}
+.grp{display:flex;align-items:center;gap:6px;width:100%;padding:5px 6px;border-radius:7px;text-align:left;user-select:none}
+.grp:hover{background:var(--hover)}
+.grp .chev{width:12px;color:var(--faint);transition:transform .12s;font-size:10px}
+.grp.open .chev{transform:rotate(90deg)}
+.grp .lbl{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
+.grp .n{color:var(--faint);font-size:11.5px;font-variant-numeric:tabular-nums}
+.grp .plus{opacity:0;width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:var(--muted)}
+.grp:hover .plus{opacity:1}
+.grp .plus:hover{background:var(--accent);color:#fff}
+.kids{margin-left:12px;border-left:1px solid var(--line);padding-left:4px}
+.ses{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:6px;cursor:default;min-width:0}
+.ses:hover{background:var(--hover)}
+.ses.sel{background:var(--sel)}
+.ses .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.ses .tm{color:var(--faint);font-size:11px;white-space:nowrap}
+.ses .acts{display:none;gap:2px}
+.ses:hover .acts{display:flex}
+.ses:hover .tm{display:none}
+.ses .acts button{width:20px;height:20px;border-radius:5px;color:var(--muted);display:grid;place-items:center;font-size:12px}
+.ses .acts button:hover{background:var(--accent);color:#fff}
+.pip{width:7px;height:7px;border-radius:50%;flex:none;background:transparent}
+.pip.open{background:var(--c,var(--accent))}
+.pip.done{background:var(--done);box-shadow:0 0 0 3px color-mix(in srgb,var(--done) 30%,transparent)}
+.pip.busy{background:var(--c,var(--accent));animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.more{padding:3px 6px;color:var(--accent);font-size:12px;cursor:pointer}
+.more:hover{text-decoration:underline}
+
+/* ---------- main */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.tabs{display:flex;align-items:stretch;gap:2px;padding:6px 8px 0;background:var(--side);border-bottom:1px solid var(--line);min-height:38px}
+.tablist{display:flex;gap:2px;overflow-x:auto;flex:1;scrollbar-width:none}
+.tab{display:flex;align-items:center;gap:7px;padding:0 8px 0 10px;height:32px;border-radius:8px 8px 0 0;max-width:230px;min-width:110px;color:var(--muted);position:relative;cursor:default;user-select:none}
+.tab:hover{background:var(--hover)}
+.tab.on{background:var(--bg);color:var(--text)}
+.tab.on::before{content:"";position:absolute;left:8px;right:8px;top:0;height:2px;border-radius:2px;background:var(--c)}
+.tab .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab .x{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;opacity:.5}
+.tab .x:hover{opacity:1;background:var(--line)}
+.badge{font-size:10px;font-weight:700;padding:1px 5px;border-radius:4px;color:#111}
+.badge.done{background:var(--done)}
+.tools{display:flex;align-items:center;gap:2px;padding-bottom:4px}
+.tools .iconbtn.on{color:var(--accent);background:var(--accent-soft)}
+.stage{flex:1;min-height:0;position:relative;background:var(--bg);padding:6px}
+.grid{display:grid;gap:6px;height:100%}
+.tile{position:relative;border-radius:9px;border:1px solid var(--line);background:var(--term);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+.tile.focus{border-color:var(--c);box-shadow:0 0 0 1px var(--c)}
+.tile .th{display:none;align-items:center;gap:7px;padding:4px 8px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--c) 10%,var(--panel))}
+.grid.multi .tile .th{display:flex}
+.tile.focus .th{color:var(--text);background:color-mix(in srgb,var(--c) 24%,var(--panel))}
+.tile .th .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile .term{flex:1;min-height:0;padding:6px 0 0 8px}
+.hidden{display:none!important}
+.xterm .xterm-viewport{background:transparent!important}
+.xterm-viewport::-webkit-scrollbar{width:8px}
+.xterm-viewport::-webkit-scrollbar-thumb{background:#ffffff22;border-radius:8px}
+
+/* ---------- welcome */
+.welcome{height:100%;display:grid;place-items:center;overflow:auto}
+.wbox{max-width:760px;width:100%;padding:30px}
+.mascot{width:96px;height:96px;display:block;margin:0 0 12px;animation:bob 3.2s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-6px) rotate(-2deg)}}
+.wbox h1{font-size:22px;margin:0 0 4px}
+.wbox p{color:var(--muted);margin:0 0 20px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;text-align:left;display:flex;flex-direction:column;gap:6px}
+.card:hover{border-color:var(--accent);transform:translateY(-1px)}
+.card b{font-size:14px}
+.card span{color:var(--muted);font-size:12px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.recent{margin-top:22px}
+.recent h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);margin:0 0 6px}
+.rrow{display:flex;gap:10px;padding:8px 10px;border-radius:8px;align-items:center;cursor:pointer}
+.rrow:hover{background:var(--hover)}
+.rrow .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rrow small{color:var(--faint)}
+.tag{padding:0 6px;border-radius:5px;background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:600}
+
+/* ---------- modal / toast / tooltip */
+.scrim{position:fixed;inset:0;background:rgba(5,5,12,.45);display:none;align-items:flex-start;justify-content:center;padding-top:12vh;z-index:20}
+.scrim.show{display:flex}
+.modal{width:min(560px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+.modal h3{margin:14px 16px 8px;font-size:14px}
+.modal .search{margin:0 12px 8px}
+.sugs{max-height:320px;overflow:auto;padding:0 8px 8px}
+.sug{display:flex;gap:8px;align-items:center;padding:7px 10px;border-radius:7px;cursor:pointer}
+.sug.sel,.sug:hover{background:var(--sel)}
+.sug small{color:var(--faint);margin-left:auto}
+.mfoot{display:flex;justify-content:space-between;padding:9px 12px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.btn2{padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-weight:600}
+.btn2:hover{background:var(--hover)}
+.btn2.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn2.danger{background:#e11d48;border-color:#e11d48;color:#fff}
+.crumbs{display:flex;align-items:center;gap:8px;margin:0 12px 8px;font:12.5px ui-monospace,Consolas,monospace;color:var(--muted)}
+#crumbs{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#crumbs button{color:var(--text);padding:1px 3px;border-radius:4px}
+#crumbs button:hover{background:var(--hover);color:var(--accent)}
+#crumbs .sep{color:var(--faint);margin:0 1px}
+.jumps{display:flex;gap:4px}
+.jumps button{font:11px ui-monospace,Consolas,monospace;padding:2px 7px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}
+.jumps button:hover,.jumps button.on{border-color:var(--accent);color:var(--accent)}
+.basechip{color:var(--accent);font:12px ui-monospace,Consolas,monospace;background:var(--accent-soft);border-radius:5px;padding:1px 6px;white-space:nowrap}
+#dir{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.sug .p{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sug .ic{width:18px;text-align:center;flex:none}
+.sug.here{border:1px dashed var(--line)}
+.sugh{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--faint);font-weight:650;margin:8px 10px 2px}
+.wtrow{display:flex;align-items:center;gap:8px;padding:2px 14px 10px;color:var(--muted);font-size:12.5px}
+.wtrow select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.wtrow input[type=text]{flex:1;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px 8px;outline:0}
+.wt{font-size:10.5px;color:var(--accent);background:var(--accent-soft);border-radius:4px;padding:0 5px;flex:none}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:8px;opacity:0;transition:.2s;pointer-events:none;z-index:30}
+.toast.show{opacity:1}
+.tip{position:fixed;z-index:25;max-width:420px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:10px;padding:10px 12px;pointer-events:none;font-size:12px;display:none}
+.tip b{display:block;font-size:13px;margin-bottom:4px}
+.tip .m{color:var(--muted)}
+.tree::-webkit-scrollbar,.sugs::-webkit-scrollbar{width:8px}
+.tree::-webkit-scrollbar-thumb,.sugs::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side">
+    <div class="brand"><img class="logo" src="/assets/icon.svg" alt=""><b>Navi</b>
+      <button class="iconbtn hidden" id="installBtn" title="Install Navi as an app (crisp taskbar icon)">⤓</button>
+      <button class="iconbtn" id="muteBtn" title="Sound on/off"></button>
+      <button class="iconbtn" id="hideSide" title="Hide sidebar (Alt+B)">⟨</button></div>
+    <label class="search"><span style="color:var(--faint)">⌕</span><input id="q" placeholder="Search sessions…" autocomplete="off"><kbd>Alt K</kbd></label>
+    <button class="newbtn" id="newBtn">New session <kbd>Alt N</kbd></button>
+    <div class="tree" id="tree"></div>
+  </aside>
+  <section class="main">
+    <div class="tabs">
+      <button class="iconbtn hidden" id="showSide" title="Show sidebar (Alt+B)">☰</button>
+      <div class="tablist" id="tablist"></div>
+      <div class="tools">
+        <button class="iconbtn" data-layout="single" title="One at a time">▢</button>
+        <button class="iconbtn" data-layout="grid" title="Grid: all open sessions (Alt+G)">⊞</button>
+      </div>
+    </div>
+    <div class="stage" id="stage"><div class="grid" id="grid"></div><div class="welcome" id="welcome"></div></div>
+  </section>
+</div>
+
+<div class="scrim" id="scrim"><div class="modal">
+  <h3>New Claude session</h3>
+  <div class="crumbs"><span id="crumbs"></span><span class="jumps"><button data-jump="code">~/code</button><button data-jump="home">~</button><button data-jump="root">/</button></span></div>
+  <label class="search"><span style="color:var(--faint)">⌕</span><input id="dir" placeholder="search below this folder, or type a path (src/, ~/x, /etc)" autocomplete="off"></label>
+  <div class="wtrow"><span title="Auto: own worktree only if another session is already open in the same repo">Worktree</span>
+    <select id="wtMode"><option value="auto">Auto</option><option value="on">Always</option><option value="off">Never</option></select>
+    <input type="text" id="wtName" placeholder="name (optional, e.g. fix-login)">
+    <button class="btn2" id="browseBtn" title="Pick any folder with the Windows folder dialog">Browse…</button></div>
+  <div class="wtrow hidden" id="repoRow"><span title="Workspace sessions can focus on one repo; with a worktree they get their own copy">Repo</span>
+    <select id="repoSel" style="flex:1"></select></div>
+  <div class="sugs" id="sugs"></div>
+  <div class="mfoot"><span><kbd>↑↓</kbd> pick · <kbd>Tab</kbd> open folder · <kbd>⌫</kbd> parent · <kbd>Enter</kbd> start session</span><span><kbd>Esc</kbd></span></div>
+</div></div>
+<div class="scrim" id="dlg"><div class="modal">
+  <div style="display:flex;gap:12px;padding:16px 16px 6px;align-items:flex-start"><img src="/assets/icon-48.png" width="36" height="36" alt="">
+    <div style="flex:1;min-width:0"><h3 id="dlgT" style="margin:2px 0 4px"></h3><div id="dlgM" style="color:var(--muted);white-space:pre-wrap"></div></div></div>
+  <label class="search hidden" id="dlgIn" style="margin:10px 16px 0"><input autocomplete="off"></label>
+  <div style="display:flex;gap:8px;justify-content:flex-end;padding:14px 16px">
+    <button class="btn2" id="dlgNo">Cancel</button><button class="btn2 primary" id="dlgOk">OK</button></div>
+</div></div>
+<div class="toast" id="toast"></div>
+<div class="tip" id="tip"></div>
+
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
+<script src="/vendor/addon-web-links.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const LS = {get(k, d){ try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v) } catch { return d } },
+            set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }};
+const PALETTE = ["#38bdf8","#c084fc","#4ade80","#fb923c","#a78bfa","#2dd4bf","#f87171","#facc15"];
+
+let S = {sessions: [], workspaces: [], terms: [], meta: {pinned: [], archived: [], alias: {}}, home: ""};
+let q = "", sel = null, layout = new URLSearchParams(location.search).get("layout") || LS.get("layout", "single"), openGroups = LS.get("open", {}), showAll = {};
+let muted = LS.get("muted", false);
+const T = new Map();       // name -> terminal tab
+let order = [], active = null;
+
+const tilde = p => p && S.home && p.startsWith(S.home) ? "~" + p.slice(S.home.length) : (p || "");
+const base = p => (p || "").replace(/\/+$/, "").split("/").pop();
+const title = s => S.meta.alias?.[s.sid] || s.title || "(untitled)";
+const isPinned = s => S.meta.pinned?.includes(s.sid);
+const isArchived = s => S.meta.archived?.includes(s.sid);
+const termFor = sid => sid && [...T.values()].find(t => t.sid === sid);
+function ago(t){ const d = Date.now()/1000 - t; if (d < 60) return "now"; if (d < 3600) return Math.floor(d/60)+"m"; if (d < 86400) return Math.floor(d/3600)+"h"; if (d < 604800) return Math.floor(d/86400)+"d"; return new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric"}); }
+function classify(s){
+  for (const w of S.workspaces) if (s.cwd === w.path || (s.cwd||"").startsWith(w.path + "/")) return ["ws", w.id];
+  return s.repo ? ["repo", s.repo] : ["folder", s.cwd || "?"];
+}
+async function api(path, body){
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)} : {});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
+}
+/* in-app dialog (native confirm/prompt show "127.0.0.1 says") */
+function dialog({title, message = "", ok = "OK", danger = false, input = null}){
+  return new Promise(res => {
+    const d = $("#dlg"), inp = $("#dlgIn input");
+    $("#dlgT").textContent = title; $("#dlgM").textContent = message;
+    $("#dlgOk").textContent = ok; $("#dlgOk").className = "btn2 " + (danger ? "danger" : "primary");
+    $("#dlgIn").classList.toggle("hidden", input === null); inp.value = input ?? "";
+    d.classList.add("show"); setTimeout(() => (input === null ? $("#dlgOk") : inp).focus(), 0); if (input !== null) inp.select();
+    const done = v => { d.classList.remove("show"); d.onkeydown = $("#dlgOk").onclick = $("#dlgNo").onclick = d.onmousedown = null; res(v); T.get(active)?.xt.focus(); };
+    $("#dlgOk").onclick = () => done(input === null ? true : inp.value);
+    $("#dlgNo").onclick = () => done(input === null ? false : null);
+    d.onmousedown = e => { if (e.target === d) done(input === null ? false : null); };
+    d.onkeydown = e => { e.stopPropagation(); if (e.key === "Escape") done(input === null ? false : null); if (e.key === "Enter"){ e.preventDefault(); $("#dlgOk").click(); } };
+  });
+}
+function toast(m){ const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2000); }
+
+/* ======================================================= sidebar tree (accordion) */
+function renderTree(){
+  const qs = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const match = s => !qs.length || qs.every(t => [title(s), s.prompt, s.cwd, s.branch].join(" ").toLowerCase().includes(t));
+  const live = S.sessions.filter(s => !isArchived(s) && match(s));
+  const groups = {ws: new Map(), repo: new Map(), folder: new Map()};
+  for (const w of S.workspaces) groups.ws.set(w.id, []);
+  for (const s of live){ const [k, key] = classify(s); if (!groups[k].has(key)) groups[k].set(key, []); groups[k].get(key).push(s); }
+  const row = s => { const t = termFor(s.sid);
+    const st = t ? (t.state === "done" ? "done" : t.state === "busy" ? "busy" : "open") : "";
+    return `<div class="ses ${sel === s.sid ? "sel" : ""}" data-sid="${s.sid}" style="${t ? "--c:" + t.color : ""}">
+      <span class="pip ${st}"></span><span class="t">${isPinned(s) ? "★ " : ""}${esc(title(s))}</span>${s.worktree ? `<span class="wt" title="git worktree">⎇ ${esc(s.worktree)}</span>` : ""}<span class="tm">${ago(s.mtime)}</span>
+      <span class="acts"><button data-a="open" title="Open">▶</button><button data-a="pin" title="Pin">★</button><button data-a="rename" title="Rename">✎</button><button data-a="archive" title="Archive">⌫</button></span></div>`; };
+  const group = (kind, key, label, list, tipText, newPath) => {
+    const id = kind + ":" + key, open = qs.length ? list.length > 0 : !!openGroups[id];
+    const anyOpen = list.some(s => termFor(s.sid));
+    const lim = showAll[id] ? 1e9 : 12;
+    return `<button class="grp ${open ? "open" : ""}" data-g="${esc(id)}" title="${esc(tipText || label)}"><span class="chev">▶</span>
+        <span class="lbl">${esc(label)}</span>${anyOpen ? '<span class="pip open" style="--c:var(--accent)"></span>' : ""}
+        <span class="plus" data-new="${esc(newPath)}" title="New session here">＋</span><span class="n">${list.length || ""}</span></button>
+      ${open ? `<div class="kids">${list.slice(0, lim).map(row).join("") || '<div class="ses" style="color:var(--faint)">No sessions yet</div>'}
+        ${list.length > lim ? `<div class="more" data-more="${esc(id)}">Show ${list.length - lim} more</div>` : ""}</div>` : ""}`;
+  };
+  const byRecent = m => [...m.entries()].sort((a, b) => Math.max(0, ...b[1].map(s => s.mtime)) - Math.max(0, ...a[1].map(s => s.mtime)));
+  let h = "";
+  const pins = live.filter(isPinned);
+  if (pins.length) h += `<div class="sect">Pinned</div><div>${pins.map(row).join("")}</div>`;
+  if (S.workspaces.length) h += `<div class="sect">Workspaces</div>` + S.workspaces.filter(w => !qs.length || groups.ws.get(w.id).length)
+      .map(w => group("ws", w.id, w.title, groups.ws.get(w.id), w.specialty, w.path)).join("");
+  if (groups.repo.size) h += `<div class="sect">Repos</div>` + byRecent(groups.repo).map(([k, l]) => group("repo", k, tilde(k).replace(/^~\/code\//, ""), l, tilde(k), k)).join("");
+  if (groups.folder.size) h += `<div class="sect">Folders</div>` + byRecent(groups.folder).map(([k, l]) => group("folder", k, tilde(k) || "/", l, tilde(k), k)).join("");
+  const arch = S.sessions.filter(isArchived).filter(match);
+  if (arch.length) h += `<div class="sect">Archive</div>` + group("arch", "all", "Archived", arch, "Archived sessions", S.home);
+  if (!h) h = '<div class="ses" style="color:var(--faint)">No matches</div>';
+  const st = $("#tree").scrollTop; $("#tree").innerHTML = h; $("#tree").scrollTop = st;
+}
+
+$("#tree").addEventListener("click", e => {
+  const plus = e.target.closest("[data-new]"); if (plus){ e.stopPropagation(); return openNew(plus.dataset.new); }
+  const more = e.target.closest("[data-more]"); if (more){ showAll[more.dataset.more] = true; return renderTree(); }
+  const g = e.target.closest(".grp"); if (g){ openGroups[g.dataset.g] = !openGroups[g.dataset.g]; LS.set("open", openGroups); return renderTree(); }
+  const r = e.target.closest(".ses[data-sid]"); if (!r) return;
+  const s = S.sessions.find(x => x.sid === r.dataset.sid), a = e.target.closest("[data-a]")?.dataset.a;
+  if (a === "open") return resume(s);
+  if (a === "pin" || a === "archive") return meta(a, s);
+  if (a === "rename"){ dialog({title: "Rename session", input: title(s), ok: "Rename"}).then(v => { if (v !== null) meta("alias", s, v.trim() === s.title ? "" : v.trim()); }); return; }
+  // double-click detection by session id (the tree can re-render between clicks, which breaks native dblclick)
+  const now = Date.now(), dbl = lastClick.sid === s.sid && now - lastClick.t < 450;
+  lastClick = {sid: s.sid, t: dbl ? 0 : now};
+  if (dbl) return resume(s);
+  sel = s.sid;
+  document.querySelectorAll("#tree .ses.sel").forEach(el => el.classList.remove("sel")); r.classList.add("sel");
+  const t = termFor(s.sid); if (t) focusTerm(t.name);
+});
+let lastClick = {sid: null, t: 0};
+/* hover tooltip with the full title + first prompt */
+let tipT;
+$("#tree").addEventListener("mouseover", e => {
+  const r = e.target.closest(".ses[data-sid]"); clearTimeout(tipT); $("#tip").style.display = "none"; if (!r) return;
+  tipT = setTimeout(() => { const s = S.sessions.find(x => x.sid === r.dataset.sid); if (!s) return; const b = r.getBoundingClientRect(), tip = $("#tip");
+    tip.innerHTML = `<b>${esc(title(s))}</b><div class="m">${esc(tilde(s.cwd))}${s.branch && s.branch !== "HEAD" ? " · ⎇ " + esc(s.branch) : ""} · ${ago(s.mtime)}</div>${s.prompt && s.prompt !== s.title ? `<div style="margin-top:6px">${esc(s.prompt.slice(0, 280))}</div>` : ""}<div class="m" style="margin-top:6px">Double-click to open</div>`;
+    tip.style.display = "block"; tip.style.left = (b.right + 8) + "px"; tip.style.top = Math.min(b.top, innerHeight - tip.offsetHeight - 10) + "px"; }, 450);
+});
+$("#tree").addEventListener("mouseleave", () => { clearTimeout(tipT); $("#tip").style.display = "none"; });
+async function meta(op, s, value){ S.meta = await api("/api/meta", {op, sid: s.sid, value}); renderTree(); renderTabs(); }
+
+/* ======================================================= terminals */
+const XTHEME = {background:"#0b0d12", foreground:"#e6e8ee", cursor:"#c4b5fd", selectionBackground:"#8b7fff55",
+  black:"#1b1e27", red:"#f87171", green:"#4ade80", yellow:"#facc15", blue:"#60a5fa", magenta:"#c084fc", cyan:"#22d3ee", white:"#d4d7df",
+  brightBlack:"#5b6170", brightRed:"#fca5a5", brightGreen:"#86efac", brightYellow:"#fde047", brightBlue:"#93c5fd", brightMagenta:"#d8b4fe", brightCyan:"#67e8f9", brightWhite:"#ffffff"};
+
+/* keep Edge's writing assistant / Copilot compose / voice-typing bubble off Navi's text boxes */
+function noAssist(el){
+  if (!el) return;
+  for (const [k, v] of Object.entries({spellcheck: "false", autocomplete: "off", autocorrect: "off", autocapitalize: "off",
+      writingsuggestions: "false", "data-gramm": "false", "data-gramm_editor": "false", "data-enable-grammarly": "false"})) el.setAttribute(k, v);
+}
+document.querySelectorAll("input, textarea").forEach(noAssist);
+function openUrl(uri){ api("/api/openurl", {url: uri}).then(r => r.ok || toast("Can't open " + uri)).catch(() => toast("Can't open link")); }
+function colorFor(name){ let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
+
+function makeTerm(info){
+  if (T.has(info.name)) return T.get(info.name);
+  const t = {name: info.name, sid: info.sid, cwd: info.cwd, title: info.title, color: colorFor(info.name), state: "idle",
+             lastOut: 0, burst: 0, busySince: 0, ended: false};
+  const el = document.createElement("div"); el.className = "tile"; el.style.setProperty("--c", t.color);
+  el.innerHTML = `<div class="th"><span class="pip open" style="--c:${t.color}"></span><span class="t"></span><button class="iconbtn" data-x title="End session">✕</button></div><div class="term"></div>`;
+  t.el = el;
+  $("#grid").appendChild(el);
+  const xt = new Terminal({fontFamily: '"Cascadia Mono","Cascadia Code",Consolas,monospace', fontSize: 13, lineHeight: 1.1,
+    theme: XTHEME, cursorBlink: true, allowProposedApi: true, scrollback: 2000,
+    linkHandler: {activate: (e, uri) => openUrl(uri), allowNonHttpProtocols: false}});
+  const fit = new FitAddon.FitAddon(); xt.loadAddon(fit); xt.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => openUrl(uri)));
+  t.xt = xt; t.fit = fit;
+  xt.open(el.querySelector(".term"));
+  noAssist(xt.textarea);
+  xt.attachCustomKeyEventHandler(ev => appKey(ev) ? false : clipKey(ev, xt));
+  xt.textarea?.addEventListener("focus", () => focusTerm(t.name, false));
+  el.querySelector("[data-x]").addEventListener("click", e => { e.stopPropagation(); closeTerm(t.name); });
+  T.set(t.name, t); order.push(t.name);
+  connect(t);
+  new ResizeObserver(() => fitTerm(t)).observe(el);
+  return t;
+}
+
+function connect(t){
+  const ws = new WebSocket(`ws://${location.host}/ws/${t.name}`); ws.binaryType = "arraybuffer"; t.ws = ws;
+  ws.onopen = () => fitTerm(t, true);
+  ws.onmessage = e => { t.xt.write(new Uint8Array(e.data)); activity(t); };
+  ws.onclose = () => { if (!t.ended) checkEnded(t); };
+  if (!t.wired){ t.wired = true; const enc = new TextEncoder();
+    t.xt.onData(d => { t.typed = Date.now(); t.ws.readyState === 1 && t.ws.send(enc.encode(d)); });
+    t.xt.onBinary(d => t.ws.readyState === 1 && t.ws.send(Uint8Array.from(d, c => c.charCodeAt(0)))); }
+}
+
+function fitTerm(t, force){
+  if (!t.el.isConnected || t.el.classList.contains("hidden")) return;
+  try { t.fit.fit(); } catch { return; }
+  const {cols, rows} = t.xt;
+  if (force || cols !== t.cols || rows !== t.rows){ t.cols = cols; t.rows = rows; t.ws?.readyState === 1 && t.ws.send(JSON.stringify({cols, rows})); }
+}
+
+/* activity: sustained output = busy; busy then quiet = done (needs a look) */
+function activity(t){
+  const now = Date.now();
+  if (now - t.lastOut > 1500) t.burst = now;
+  t.lastOut = now;
+  if (t.state !== "busy" && now - t.burst > 2500 && now - (t.typed || 0) > 1500){ t.state = "busy"; t.busySince = t.burst; paint(); }
+  clearTimeout(t.quietT);
+  t.quietT = setTimeout(() => {
+    if (t.state !== "busy") return;
+    const looking = document.hasFocus() && t.name === active;
+    t.state = looking ? "idle" : "done"; paint();
+    if (Date.now() - t.busySince > 8000) notify(t, looking);
+  }, 3500);
+}
+let paintQ; function paint(){ cancelAnimationFrame(paintQ); paintQ = requestAnimationFrame(() => { renderTabs(); renderTree(); }); }
+
+/* notifications: Windows toast via the Notification API + soft chime */
+let audioCtx;
+function chime(){
+  if (muted) return;
+  try { audioCtx ||= new AudioContext(); const a = audioCtx, t0 = a.currentTime + .05;
+    [[420, 760, 0], [620, 1150, .12]].forEach(([f0, f1, st]) => { const o = a.createOscillator(), g = a.createGain();
+      o.type = "sine"; o.frequency.setValueAtTime(f0, t0 + st); o.frequency.exponentialRampToValueAtTime(f1, t0 + st + .09);
+      g.gain.setValueAtTime(0, t0 + st); g.gain.linearRampToValueAtTime(.22, t0 + st + .012); g.gain.exponentialRampToValueAtTime(.001, t0 + st + .16);
+      o.connect(g).connect(a.destination); o.start(t0 + st); o.stop(t0 + st + .2); }); } catch {}
+}
+function notify(t, looking){
+  if (looking) return;
+  chime();
+  if ("Notification" in window && Notification.permission === "granted"){
+    const n = new Notification("Navi · " + tabTitle(t), {body: "Finished — waiting for you", silent: true, tag: t.name});
+    n.onclick = () => { window.focus(); focusTerm(t.name); n.close(); };
+  }
+}
+document.addEventListener("pointerdown", () => { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); }, {once: true});
+
+async function checkEnded(t){
+  await refresh();
+  if (!S.terms.some(x => x.name === t.name)) removeTerm(t.name);
+  else setTimeout(() => !t.ended && connect(t), 1000);       // transient drop: reattach
+}
+function removeTerm(name){
+  const t = T.get(name); if (!t) return; t.ended = true;
+  try { t.ws?.close(); } catch {} t.xt.dispose(); t.el.remove(); T.delete(name); order = order.filter(n => n !== name);
+  if (active === name) active = order[order.length - 1] || null;
+  layoutStage(); renderTree();
+}
+async function closeTerm(name){
+  const t = T.get(name); if (!t) return;
+  if (!await dialog({title: `End "${tabTitle(t)}"?`, message: "Claude stops. You can resume it later from the sidebar.", ok: "End session", danger: true})) return;
+  t.ended = true; await api("/api/close", {name}).catch(() => {}); removeTerm(name); refresh();
+}
+
+function tabTitle(t){ const s = S.sessions.find(x => x.sid === t.sid); return s ? title(s) : (t.title || base(t.cwd) || "claude"); }
+
+function focusTerm(name, takeFocus = true){
+  const t = T.get(name); if (!t) return;
+  const changed = active !== name; active = name;
+  if (t.state === "done") t.state = "idle";
+  if (t.sid) sel = t.sid;
+  if (changed) layoutStage();
+  else { for (const x of T.values()) x.el.classList.toggle("focus", x.name === name && layout === "grid" && order.length > 1); renderTabs(); }
+  renderTree();
+  if (takeFocus) setTimeout(() => t.xt.focus(), 0);
+}
+
+function layoutStage(){
+  const grid = $("#grid"), n = order.length;
+  $("#welcome").classList.toggle("hidden", n > 0); grid.classList.toggle("hidden", n === 0);
+  if (!n){ renderWelcome(); renderTabs(); return; }
+  if (!active || !T.has(active)) active = order[0];
+  const shown = layout === "grid" ? order : [active];
+  const cols = shown.length <= 1 ? 1 : shown.length <= 4 ? 2 : 3, rows = Math.ceil(shown.length / cols);
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0,1fr))`; grid.style.gridTemplateRows = `repeat(${rows}, minmax(0,1fr))`;
+  grid.classList.toggle("multi", shown.length > 1);
+  shown.forEach((name, i) => T.get(name).el.style.order = i);
+  for (const name of order){ const t = T.get(name);
+    t.el.classList.toggle("hidden", !shown.includes(name));
+    t.el.classList.toggle("focus", name === active && shown.length > 1);
+  }
+  requestAnimationFrame(() => shown.forEach(nm => fitTerm(T.get(nm))));
+  document.querySelectorAll("[data-layout]").forEach(b => b.classList.toggle("on", b.dataset.layout === layout));
+  renderTabs();
+}
+document.querySelectorAll("[data-layout]").forEach(b => b.addEventListener("click", () => { layout = b.dataset.layout; LS.set("layout", layout); layoutStage(); T.get(active)?.xt.focus(); }));
+
+function renderTabs(){
+  $("#tablist").innerHTML = order.map(name => { const t = T.get(name);
+    return `<div class="tab ${name === active ? "on" : ""}" data-name="${name}" style="--c:${t.color}" title="${esc(tabTitle(t))} — ${esc(tilde(t.cwd))}">
+      <span class="pip ${t.state === "busy" ? "busy" : "open"}" style="--c:${t.color}"></span><span class="t">${esc(tabTitle(t))}</span>
+      ${t.state === "done" ? '<span class="badge done">DONE</span>' : ""}<span class="x" data-x>✕</span></div>`; }).join("");
+  for (const t of T.values()) t.el.querySelector(".th .t").textContent = tabTitle(t);
+}
+$("#tablist").addEventListener("mousedown", e => {
+  const tab = e.target.closest(".tab"); if (!tab) return;
+  if (e.target.closest("[data-x]") || e.button === 1){ e.preventDefault(); return closeTerm(tab.dataset.name); }
+  focusTerm(tab.dataset.name);
+});
+
+async function resume(s){
+  if (!s) return;
+  const t = termFor(s.sid); if (t) return focusTerm(t.name);
+  try { const {name} = await api("/api/open", {sid: s.sid, cwd: s.cwd, title: title(s)});
+        makeTerm({name, sid: s.sid, cwd: s.cwd, title: title(s)}); focusTerm(name); refresh(); }
+  catch (e){ toast("Error: " + e.message); }
+}
+$("#wtMode").value = LS.get("wtMode", "auto");
+$("#wtMode").addEventListener("change", e => { LS.set("wtMode", e.target.value); $("#dir").focus(); });
+$("#wtName").addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter"){ e.preventDefault(); const v = $("#dir").value.trim(); if (v){ closeNew(); startNew(v); } } });
+async function startNew(cwd, repo = ""){
+  const mode = $("#wtMode").value, nm = $("#wtName").value.trim();
+  const wt = nm ? nm : mode === "on" ? "" : mode === "auto" ? "auto" : null;   // a typed name always means a worktree
+  $("#wtName").value = "";
+  try { const {name, worktree} = await api("/api/new", {cwd, ...(repo ? {repo} : {}), ...(wt !== null ? {worktree: wt} : {})});
+        if (worktree) toast("Own worktree: " + (repo ? base(repo) + "/" : "") + ".claude/worktrees/" + worktree); makeTerm({name, sid: "", cwd, title: base(cwd)}); focusTerm(name); refresh(); }
+  catch (e){ toast(e.message); }
+}
+
+/* ======================================================= keys */
+function appKey(ev){
+  if (ev.type !== "keydown") return false;
+  const k = ev.key.toLowerCase();
+  if (ev.altKey && !ev.ctrlKey && !ev.shiftKey){
+    if (k === "n"){ openNew(); return true; }
+    if (k === "k"){ if ($("#app").classList.contains("noside")) toggleSide(); $("#q").focus(); $("#q").select(); return true; }
+    if (k === "b"){ toggleSide(); return true; }
+    if (k === "g"){ layout = layout === "grid" ? "single" : "grid"; LS.set("layout", layout); layoutStage(); return true; }
+    if (k === "w" && active){ closeTerm(active); return true; }
+    if (/^[1-9]$/.test(k) && order[+k - 1]){ focusTerm(order[+k - 1]); return true; }
+    if ((k === "]" || k === "[") && order.length){ const i = order.indexOf(active), d = k === "]" ? 1 : -1; focusTerm(order[(i + d + order.length) % order.length]); return true; }
+  }
+  if (ev.ctrlKey && k === "tab" && order.length){ const i = order.indexOf(active), d = ev.shiftKey ? -1 : 1; focusTerm(order[(i + d + order.length) % order.length]); return true; }
+  return false;
+}
+function clipKey(ev, xt){
+  if (ev.type !== "keydown") return true;
+  const k = ev.key.toLowerCase();
+  if (ev.ctrlKey && k === "c" && xt.hasSelection()){ navigator.clipboard.writeText(xt.getSelection()); xt.clearSelection(); return false; }
+  if (ev.ctrlKey && k === "v") return false;                    // let the browser paste into xterm
+  if (ev.ctrlKey && ev.shiftKey && k === "c"){ navigator.clipboard.writeText(xt.getSelection()); return false; }
+  return true;
+}
+document.addEventListener("keydown", e => { if (!e.target.closest?.(".xterm") && appKey(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
+function toggleSide(){ $("#app").classList.toggle("noside"); $("#showSide").classList.toggle("hidden", !$("#app").classList.contains("noside")); requestAnimationFrame(() => T.forEach(t => fitTerm(t))); }
+$("#hideSide").onclick = $("#showSide").onclick = toggleSide;
+$("#q").addEventListener("input", e => { q = e.target.value.trim(); renderTree(); });
+$("#q").addEventListener("keydown", e => { if (e.key === "Escape"){ e.target.value = ""; q = ""; renderTree(); T.get(active)?.xt.focus(); }
+  if (e.key === "Enter"){ const r = document.querySelector(".ses[data-sid]"); if (r) resume(S.sessions.find(x => x.sid === r.dataset.sid)); } });
+function paintMute(){ $("#muteBtn").textContent = muted ? "🔇" : "🔔"; $("#muteBtn").title = muted ? "Sound off — click to turn on" : "Sound on — click to mute"; }
+$("#muteBtn").onclick = () => { muted = !muted; LS.set("muted", muted); paintMute(); if (!muted) chime(); };
+paintMute();
+/* installable app: crisp taskbar icon, own window */
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+let installEvt; addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; $("#installBtn").classList.remove("hidden"); });
+$("#installBtn").onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $("#installBtn").classList.add("hidden"); };
+addEventListener("appinstalled", () => toast("Navi installed — pin it from the Start menu"));
+
+/* ======================================================= welcome */
+function renderWelcome(){
+  const recent = S.sessions.filter(s => !isArchived(s)).slice(0, 8);
+  $("#welcome").innerHTML = `<div class="wbox"><img src="/assets/mascot.svg" alt="" class="mascot"><h1>Start or resume a session</h1><p>Sessions run right here and keep running when you close the window.</p>
+    <div class="cards">${S.workspaces.map(w => `<button class="card" data-new="${esc(w.path)}"><b>◆ ${esc(w.title)}</b><span>${esc(w.specialty)}</span></button>`).join("")}
+      <button class="card" data-newany><b>📁 Any folder…</b><span>Pick a repo or folder <kbd>Alt N</kbd></span></button></div>
+    <div class="recent"><h3>Recent</h3>${recent.map(s => { const [k, key] = classify(s); const w = k === "ws" ? S.workspaces.find(x => x.id === key)?.title : base(s.repo || s.cwd);
+      return `<div class="rrow" data-sid="${s.sid}"><span class="t">${esc(title(s))}</span><span class="tag">${esc(w)}</span><small>${ago(s.mtime)}</small></div>`; }).join("")}</div></div>`;
+}
+$("#welcome").addEventListener("click", e => {
+  const c = e.target.closest("[data-new]"); if (c) return startNew(c.dataset.new);
+  if (e.target.closest("[data-newany]")) return openNew();
+  const r = e.target.closest(".rrow"); if (r) resume(S.sessions.find(x => x.sid === r.dataset.sid));
+});
+
+/* ======================================================= new-session modal: browse any WSL folder (default ~/code) */
+let sugs = [], si = 0, BASE = "", HOMEDIR = "", cur = "";
+function openNew(path){
+  $("#scrim").classList.add("show"); cur = path || ""; $("#dir").value = ""; $("#dir").focus(); updateSugs();
+}
+function closeNew(){ $("#scrim").classList.remove("show"); T.get(active)?.xt.focus(); }
+function setCur(p){ cur = p; $("#dir").value = ""; updateSugs(); $("#dir").focus(); }
+function paintCrumbs(){
+  const parts = [];
+  let path = cur, label = cur;
+  if (HOMEDIR && (cur === HOMEDIR || cur.startsWith(HOMEDIR + "/"))){ parts.push(["~", HOMEDIR]); path = cur.slice(HOMEDIR.length); }
+  else parts.push(["/", "/"]);
+  let acc = parts[0][1] === "/" ? "" : HOMEDIR;
+  for (const seg of path.split("/").filter(Boolean)){ acc += "/" + seg; parts.push([seg, acc]); }
+  $("#crumbs").innerHTML = parts.map(([l, p], i) => `${i && !(i === 1 && parts[0][0] === "/") ? '<span class="sep">/</span>' : ""}<button data-cd="${esc(p)}">${esc(l)}</button>`).join("");
+  document.querySelectorAll("[data-jump]").forEach(b => b.classList.toggle("on", (b.dataset.jump === "code" && cur === BASE) || (b.dataset.jump === "home" && cur === HOMEDIR) || (b.dataset.jump === "root" && cur === "/")));
+}
+let sugSeq = 0;
+async function updateSugs(){
+  const v = $("#dir").value.trim(), seq = ++sugSeq;
+  const r = await api("/api/dirs", {q: v, cur}).catch(() => null);
+  if (!r || seq !== sugSeq) return;
+  BASE = r.base; HOMEDIR = r.home; cur = r.cur;
+  paintCrumbs();
+  const items = [{here: true, label: "Start session here", note: tilde(cur), target: cur}];
+  if (!v && cur === BASE) for (const w of S.workspaces) items.push({label: w.title, note: "workspace", target: w.path, ws: true});
+  for (const it of r.items) items.push({label: it.name, target: it.abs, git: it.git});
+  sugs = items; si = 0; setTimeout(repoRow, 0);
+  let h = "", hdr = "";
+  sugs.forEach((x, i) => {
+    const g = x.here ? "" : x.ws ? "Workspaces" : v ? "Matches" : "Folders";
+    if (g && g !== hdr){ h += `<div class="sugh">${g}</div>`; hdr = g; }
+    h += `<div class="sug ${x.here ? "here" : ""} ${i === si ? "sel" : ""}" data-i="${i}"><span class="ic">${x.here ? "▶" : x.ws ? "◆" : x.git ? "⎇" : "📁"}</span><span class="p">${esc(x.label)}</span><small>${esc(x.note || (x.git ? "repo" : ""))}</small></div>`;
+  });
+  if (sugs.length === 1) h += '<div class="sug" style="color:var(--faint)">No subfolders match</div>';
+  $("#sugs").innerHTML = h;
+}
+function drawSel(){ document.querySelectorAll(".sug[data-i]").forEach(el => el.classList.toggle("sel", +el.dataset.i === si)); document.querySelector(".sug.sel")?.scrollIntoView({block: "nearest"}); repoRow(); }
+/* workspace target -> pick a repo to focus on (worktree applies to it) */
+const repoCache = {};
+async function repoRow(){
+  const tgt = sugs[si]?.target, w = S.workspaces.find(x => x.path === tgt);
+  $("#repoRow").classList.toggle("hidden", !w); if (!w) return;
+  const repos = repoCache[w.id] ||= await api("/api/repos", {roots: w.repos}).catch(() => []);
+  const sel = $("#repoSel"), keep = sel.dataset.ws === w.id ? sel.value : (LS.get("repo:" + w.id, "") || "");
+  sel.dataset.ws = w.id;
+  sel.innerHTML = `<option value="">— whole workspace (no repo focus) —</option>` + repos.map(r => `<option value="${esc(r)}">${esc(tilde(r).replace(/^~\/code\//, ""))}</option>`).join("");
+  sel.value = repos.includes(keep) ? keep : "";
+}
+$("#repoSel").addEventListener("change", e => { LS.set("repo:" + e.target.dataset.ws, e.target.value); $("#dir").focus(); });
+function descend(x){ if (x && !x.here) setCur(x.target); }
+function launch(x){ if (!x) return; const repo = $("#repoRow").classList.contains("hidden") ? "" : $("#repoSel").value; closeNew(); startNew(x.target, repo); }
+$("#dir").addEventListener("input", updateSugs);
+$("#dir").addEventListener("keydown", e => {
+  e.stopPropagation();
+  const d = $("#dir");
+  if (e.key === "Escape"){ e.preventDefault(); return closeNew(); }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp"){ e.preventDefault(); si = (si + (e.key === "ArrowDown" ? 1 : -1) + sugs.length) % Math.max(1, sugs.length); return drawSel(); }
+  if (e.key === "Tab" || (e.key === "ArrowRight" && d.selectionStart === d.value.length)){ e.preventDefault(); return descend(sugs[si]?.here ? sugs[1] : sugs[si]); }
+  if (e.key === "Backspace" && !d.value && cur !== "/"){ e.preventDefault(); return setCur(cur.replace(/\/[^\/]+\/?$/, "") || "/"); }
+  if (e.key === "Enter"){ e.preventDefault(); launch(sugs[si]); }
+});
+$("#sugs").addEventListener("click", e => { const el = e.target.closest(".sug[data-i]"); if (!el) return; const x = sugs[+el.dataset.i];
+  if (x.here || x.ws){ si = +el.dataset.i; drawSel(); $("#dir").focus(); } else descend(x); });
+$("#sugs").addEventListener("dblclick", e => { const el = e.target.closest(".sug[data-i]"); if (el) launch(sugs[+el.dataset.i]); });
+$("#scrim").addEventListener("click", e => {
+  const c = e.target.closest("[data-cd]"); if (c) return setCur(c.dataset.cd);
+  const j = e.target.closest("[data-jump]"); if (j) return setCur({code: BASE, home: HOMEDIR, root: "/"}[j.dataset.jump]);
+});
+$("#browseBtn").addEventListener("click", async () => {
+  toast("Opening Windows folder picker…");
+  const r = await api("/api/browse", {}).catch(err => ({error: err.message}));
+  if (r.path) setCur(r.path); else if (r.error) toast(r.error);
+});
+$("#scrim").addEventListener("mousedown", e => { if (e.target.id === "scrim") closeNew(); });
+$("#newBtn").onclick = () => openNew();
+
+/* ======================================================= state sync */
+async function refresh(){
+  try { S = await api("/api/state"); } catch { return; }
+  for (const info of S.terms){ const t = T.get(info.name);
+    if (!t) makeTerm(info); else { t.sid = info.sid || t.sid; t.title = info.title || t.title; } }
+  for (const name of [...T.keys()]) if (!S.terms.some(x => x.name === name) && T.get(name).ws?.readyState !== 1) removeTerm(name);
+  renderTree(); layoutStage();
+}
+window.addEventListener("resize", () => T.forEach(t => fitTerm(t)));
+window.addEventListener("focus", () => { const t = T.get(active); if (t && t.state === "done"){ t.state = "idle"; paint(); } });
+refresh().then(() => {
+  const qp = new URLSearchParams(location.search);
+  if (qp.has("demo")){   // screenshots (tools/demo.py): expand groups, show some states
+    S.workspaces.forEach(w => openGroups["ws:" + w.id] = true);
+    [...new Set(S.sessions.map(s => s.repo).filter(Boolean))].slice(0, 2).forEach(r => openGroups["repo:" + r] = true);
+    const ts = [...T.values()]; if (ts[0]) sel = ts[0].sid;
+    setTimeout(() => { ts.forEach(t => clearTimeout(t.quietT)); ts.forEach(t => t.state = "idle");
+      const by = n => ts.find(t => tabTitle(t).startsWith(n));
+      if (by("Add idempotency")) by("Add idempotency").state = "done"; if (by("Ranking")) by("Ranking").state = "busy"; if (by("Fix flaky")) by("Fix flaky").state = "busy";
+      renderTree(); renderTabs(); }, 4000);
+  }
+  if (active) T.get(active)?.xt.focus(); if (qp.has("new")) openNew();
+});
+setInterval(() => { if (!document.hidden) refresh(); }, 6000);
+</script>
+</body>
+</html>
